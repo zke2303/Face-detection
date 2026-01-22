@@ -27,23 +27,24 @@ pip install -e ".[pytorch]"
 
 ```bash
 # PyTorch 模式
-face-recognition --model yolov8n-face.pt --source 0 --megvii-ip 192.168.1.50 --megvii-pass Admin@123
+face-recognition --model models/yolov8n-face-lindevs.pt --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --conf-thresh=0.6
 
 # NPU 模式
-face-recognition --npu --model yolov8n-face.rknn --source rtsp://... --megvii-ip 192.168.1.50 --megvii-pass Admin@123
+face-recognition --npu --model models/yolov8n-face.rknn --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --conf-thresh=0.6
 ```
 
 ### 参数说明
 
-| 参数            | 默认值              | 说明           |
-| --------------- | ------------------- | -------------- |
-| `--npu`         | False               | 启用 NPU 加速  |
-| `--model`       | `yolov8n-face.rknn` | 模型文件路径   |
-| `--source`      | `0`                 | 视频源         |
-| `--megvii-ip`   | 必填                | 旷视设备 IP    |
-| `--megvii-pass` | 必填                | 旷视设备密码   |
-| `--conf-thresh` | `0.5`               | 检测置信度阈值 |
-| `--output-dir`  | `faces_output`      | 输出目录       |
+| 参数            | 默认值              | 说明                               |
+| --------------- | ------------------- | ---------------------------------- |
+| `--npu`         | False               | 启用 NPU 加速                      |
+| `--model`       | `yolov8n-face.rknn` | 模型文件路径                       |
+| `--source`      | `0`                 | 视频源                             |
+| `--megvii-ip`   | 必填                | 旷视设备 IP                        |
+| `--megvii-pass` | 必填                | 旷视设备密码                       |
+| `--conf-thresh` | `0.5`               | 检测置信度阈值                     |
+| `--input-size`  | `640`               | 模型输入尺寸（0 表示使用原图尺寸） |
+| `--output-dir`  | `faces_output`      | 输出目录                           |
 
 ## 项目结构
 

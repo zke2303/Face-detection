@@ -34,7 +34,7 @@ class MultiStreamFaceDetectorYOLO:
     并将检测到的人脸图像保存到指定目录。
     """
     
-    FACE_EXPAND_PIXELS = 80
+    FACE_EXPAND_PIXELS = 30
     
     def __init__(self, output_dir="detected_faces", model_path="yolov8n-face.pt", 
                  device=None, conf_threshold=0.5, frontal_only=True, frontal_threshold=0.3):
@@ -61,7 +61,7 @@ class MultiStreamFaceDetectorYOLO:
         self.frontal_only = frontal_only
         self.frontal_threshold = frontal_threshold
         
-        print(f"YOLOv8人脸检测模型已加载，设备: {self.device}, 置信度阈值: {self.conf_threshold}")
+        print(f"YOLOv8人脸检测模型已加载，设备: {self.device}, Yolo检测置信度阈值: {self.conf_threshold}")
         print(f"正脸过滤: {'启用' if frontal_only else '禁用'}, 正脸阈值: {frontal_threshold}")
 
         self.streams = {}
@@ -185,6 +185,15 @@ class MultiStreamFaceDetectorYOLO:
         cv2.imwrite(filepath, face_img)
         return filepath
 
+    def save_background(self, frame, stream_id, face_index):
+        """保存原图（背景图）"""
+        stream_name = self.streams[stream_id]['name']
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        filename = f"{stream_name}_bg_{face_index}_{timestamp}.jpg"
+        filepath = os.path.join(self.output_dir, filename)
+        cv2.imwrite(filepath, frame)
+        return filepath
+
     def process_stream(self, stream_id):
         """处理单个视频流"""
         stream_info = self.streams[stream_id]
@@ -223,12 +232,15 @@ class MultiStreamFaceDetectorYOLO:
                     face_img = frame[y_expanded:y_expanded+h_expanded, 
                                     x_expanded:x_expanded+w_expanded]
                     filepath = self.save_face(face_img, stream_id, i)
+                    # 保存原图（背景图）
+                    background_path = self.save_background(frame, stream_id, i)
                     stream_info['face_count'] += 1
 
                     self.face_queue.put({
                         'stream_id': stream_id,
                         'stream_name': stream_info['name'],
                         'filepath': filepath,
+                        'background_path': background_path,
                         'timestamp': datetime.now(),
                         'bbox': (x, y, w, h)
                     })
@@ -240,6 +252,10 @@ class MultiStreamFaceDetectorYOLO:
 
     def start_detection(self, test_duration=None):
         """开始检测所有视频流"""
+        self.start_detection_with_callback(None, test_duration)
+
+    def start_detection_with_callback(self, callback=None, test_duration=None):
+        """开始检测所有视频流（带回调）"""
         if not self.streams:
             print("没有可用的视频流")
             return
@@ -265,8 +281,11 @@ class MultiStreamFaceDetectorYOLO:
                 
                 try:
                     face_info = self.face_queue.get(timeout=1)
-                    print(f"检测到人脸 - 流: {face_info['stream_name']}, "
-                          f"保存路径: {face_info['filepath']}")
+                    if callback:
+                        callback(face_info)
+                    else:
+                        print(f"检测到人脸 - 流: {face_info['stream_name']}, "
+                              f"保存路径: {face_info['filepath']}")
                 except queue.Empty:
                     continue
         except KeyboardInterrupt:

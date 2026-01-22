@@ -31,7 +31,7 @@ except ImportError:
 class RKNNFaceDetector:
     """针对瑞芯微 NPU 优化的 YOLOv8 人脸检测器"""
     
-    def __init__(self, model_path, conf_threshold=0.5, iou_threshold=0.45, target_platform='rk3588'):
+    def __init__(self, model_path, conf_threshold=0.5, iou_threshold=0.45, target_platform='rk3588', input_size=640):
         if not RKNN_AVAILABLE:
             raise ImportError("未发现 rknn-toolkit 或 rknn-toolkit-lite，请在 Rockchip 环境下运行。")
             
@@ -39,6 +39,7 @@ class RKNNFaceDetector:
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
         self.target_platform = target_platform
+        self.use_original_size = (input_size == 0)
         
         print(f"正在加载 RKNN 模型: {model_path} ...")
         ret = self.rknn.load_rknn(model_path)
@@ -60,13 +61,21 @@ class RKNNFaceDetector:
             print("初始化 RKNN 环境失败！")
             exit(ret)
             
-        self.input_width = 640
-        self.input_height = 640
-        print(f"RKNN 模型加载完成，输入尺寸: {self.input_width}x{self.input_height}")
+        self.input_width = input_size if input_size > 0 else 640
+        self.input_height = input_size if input_size > 0 else 640
+        if self.use_original_size:
+            print(f"RKNN 模型加载完成，使用原图尺寸")
+        else:
+            print(f"RKNN 模型加载完成，输入尺寸: {self.input_width}x{self.input_height}")
 
     def preprocess(self, img):
-        """图像预处理 (Letterbox)"""
+        """图像预处理 (Letterbox 或原图)"""
         img_h, img_w = img.shape[:2]
+        
+        if self.use_original_size:
+            # 使用原图尺寸，直接返回
+            return img, 1.0, (0, 0)
+        
         scale = min(self.input_width / img_w, self.input_height / img_h)
         new_w = int(img_w * scale)
         new_h = int(img_h * scale)
@@ -142,12 +151,12 @@ class MultiStreamFaceDetectorRKNN:
     FACE_EXPAND_PIXELS = 80
 
     def __init__(self, output_dir="detected_faces_rknn", model_path="yolov8n-face.rknn", 
-                 conf_threshold=0.5, frontal_only=True, frontal_threshold=0.3, target_platform='rk3588'):
+                 conf_threshold=0.5, frontal_only=True, frontal_threshold=0.3, target_platform='rk3588', input_size=640):
         self.output_dir = output_dir
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
             
-        self.detector = RKNNFaceDetector(model_path, conf_threshold, target_platform=target_platform)
+        self.detector = RKNNFaceDetector(model_path, conf_threshold, target_platform=target_platform, input_size=input_size)
         self.conf_threshold = conf_threshold
         self.frontal_only = frontal_only
         self.frontal_threshold = frontal_threshold
@@ -223,6 +232,113 @@ class MultiStreamFaceDetectorRKNN:
         filepath = os.path.join(self.output_dir, filename)
         cv2.imwrite(filepath, face_img)
         return filepath
+
+    def save_background(self, frame, stream_id, face_index):
+        """保存原图（背景图）"""
+        stream_name = self.streams[stream_id]['name']
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        filename = f"{stream_name}_bg_{face_index}_{timestamp}.jpg"
+        filepath = os.path.join(self.output_dir, filename)
+        cv2.imwrite(filepath, frame)
+        return filepath
+
+    def process_stream(self, stream_id):
+        """处理单个视频流"""
+        stream_info = self.streams[stream_id]
+        cap = stream_info['cap']
+
+        while self.is_running:
+            ret, frame = cap.read()
+            if not ret:
+                print(f"视频流 {stream_info['name']} 读取失败，尝试重新连接...")
+                time.sleep(2)
+                cap.release()
+                cap = cv2.VideoCapture(stream_info['source'])
+                if cap.isOpened():
+                    stream_info['cap'] = cap
+                    print(f"视频流 {stream_info['name']} 重新连接成功")
+                continue
+
+            stream_info['frame_count'] += 1
+            current_time = time.time()
+            
+            if current_time - stream_info.get('last_detect_time', 0) >= 1.0:
+                stream_info['last_detect_time'] = current_time
+                faces, total_detected, filtered_count = self.detect_faces(frame)
+                stream_info['filtered_face_count'] += filtered_count
+
+                for i, (x, y, w, h) in enumerate(faces):
+                    expand_pixels = self.FACE_EXPAND_PIXELS
+                    x_expanded = max(0, x - expand_pixels)
+                    y_expanded = max(0, y - expand_pixels)
+                    w_expanded = min(frame.shape[1] - x_expanded, w + 2 * expand_pixels)
+                    h_expanded = min(frame.shape[0] - y_expanded, h + 2 * expand_pixels)
+                    
+                    face_img = frame[y_expanded:y_expanded+h_expanded, 
+                                    x_expanded:x_expanded+w_expanded]
+                    filepath = self.save_face(face_img, stream_id, i)
+                    # 保存原图（背景图）
+                    background_path = self.save_background(frame, stream_id, i)
+                    stream_info['face_count'] += 1
+
+                    self.face_queue.put({
+                        'stream_id': stream_id,
+                        'stream_name': stream_info['name'],
+                        'filepath': filepath,
+                        'background_path': background_path,
+                        'timestamp': datetime.now(),
+                        'bbox': (x, y, w, h)
+                    })
+
+            time.sleep(0.03)
+
+        cap.release()
+        print(f"视频流 {stream_info['name']} 处理结束")
+
+    def start_detection(self, test_duration=None):
+        """开始检测所有视频流"""
+        self.start_detection_with_callback(None, test_duration)
+
+    def start_detection_with_callback(self, callback=None, test_duration=None):
+        """开始检测所有视频流（带回调）"""
+        if not self.streams:
+            print("没有可用的视频流")
+            return
+
+        self.is_running = True
+        threads = []
+
+        for stream_id in self.streams:
+            thread = threading.Thread(target=self.process_stream, args=(stream_id,))
+            thread.daemon = True
+            thread.start()
+            threads.append(thread)
+
+        print(f"已启动 {len(threads)} 个视频流的人脸检测")
+        start_time = time.time()
+
+        try:
+            while self.is_running:
+                if test_duration and (time.time() - start_time) >= test_duration:
+                    print(f"\n测试时间已到({test_duration}秒)，自动停止检测...")
+                    self.stop_detection()
+                    break
+                
+                try:
+                    face_info = self.face_queue.get(timeout=1)
+                    if callback:
+                        callback(face_info)
+                    else:
+                        print(f"检测到人脸 - 流: {face_info['stream_name']}, "
+                              f"保存路径: {face_info['filepath']}")
+                except queue.Empty:
+                    continue
+        except KeyboardInterrupt:
+            print("接收到中断信号，停止检测...")
+            self.stop_detection()
+
+        for thread in threads:
+            thread.join()
 
     def stop_detection(self):
         self.is_running = False

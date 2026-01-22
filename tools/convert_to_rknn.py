@@ -6,6 +6,7 @@ YOLOv8 PyTorch 模型转 RKNN 格式转换工具
 """
 
 import sys
+import os
 
 try:
     from rknn.api import RKNN

@@ -37,8 +37,27 @@ class AlarmPusher:
             print(message)
     
     def _build_alarm_info(self, person_uuid: str, person_name: str, 
-                          face_score: float) -> Dict[str, Any]:
+                          face_score: float, include_background: bool = False) -> Dict[str, Any]:
         """构建 alarm_info JSON 数据"""
+        faces = [
+            {
+                "recognition_info": [
+                    {
+                        "person_uuid": person_uuid,
+                        "person_name": person_name,
+                        "face_score": face_score
+                    }
+                ]
+            }
+        ]
+        
+        # faces[1] 存放原图（背景图）信息
+        if include_background:
+            faces.append({
+                "type": "background",
+                "description": "原始帧图像"
+            })
+        
         return {
             "global_info": {
                 "time_ms": str(int(time.time() * 1000))
@@ -47,17 +66,7 @@ class AlarmPusher:
                 "device_id": self.device_id,
                 "device_name": self.device_name
             },
-            "faces": [
-                {
-                    "recognition_info": [
-                        {
-                            "person_uuid": person_uuid,
-                            "person_name": person_name,
-                            "face_score": face_score
-                        }
-                    ]
-                }
-            ]
+            "faces": faces
         }
     
     def push_alarm(
@@ -80,7 +89,13 @@ class AlarmPusher:
                 self._log(f"背景图片不存在: {background_image_path}")
                 background_image_path = None
         
-        alarm_info = self._build_alarm_info(person_uuid, person_name, face_score)
+        # 判断是否有背景图
+        has_background = background_image_path is not None
+        
+        alarm_info = self._build_alarm_info(
+            person_uuid, person_name, face_score, 
+            include_background=has_background
+        )
         
         data = {
             'sn': self.device_sn,
@@ -90,11 +105,14 @@ class AlarmPusher:
         files = []
         
         try:
+            # faces[0] - 人脸图片
             files.append(('picture', open(face_image_path, 'rb')))
             
+            # faces[1] - 原图（背景图）
             if background_image_path:
                 files.append(('picture', open(background_image_path, 'rb')))
             else:
+                # 如果没有背景图，使用人脸图片作为备用
                 files.append(('picture', open(face_image_path, 'rb')))
             
             self._log(f"  → 推送告警: {person_name} ({person_uuid})")

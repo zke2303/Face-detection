@@ -33,7 +33,7 @@ class MegviiConfig:
 @dataclass
 class YOLOConfig:
     """YOLO检测配置"""
-    model_path: str = "yolov8n-face.pt"
+    model_path: str = "yolov8n-face-lindevs.pt"
     device: Optional[str] = None
     conf_threshold: float = 0.7
     frontal_only: bool = True

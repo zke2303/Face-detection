@@ -8,9 +8,11 @@ import argparse
 import os
 import time
 import threading
+import queue
+import cv2
 import pandas as pd
 from datetime import datetime
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional, Callable
 
 from .config import DetectorConfig, MegviiConfig, YOLOConfig, StreamConfig, AlarmConfig
 from .alarm.pusher import AlarmPusher
@@ -82,6 +84,8 @@ def parse_args():
                         help='Path to model file (.pt for PyTorch, .rknn for NPU)')
     parser.add_argument('--conf-thresh', type=float, default=0.5, 
                         help='Detection confidence threshold')
+    parser.add_argument('--input-size', type=int, default=640, 
+                        help='Model input size (0 for original image size)')
     
     # 视频流配置
     parser.add_argument('--source', type=str, default='0', 
@@ -175,7 +179,8 @@ def main():
             output_dir=config.output_dir,
             model_path=config.yolo.model_path,
             conf_threshold=config.yolo.conf_threshold,
-            target_platform=args.target
+            target_platform=args.target,
+            input_size=args.input_size
         )
     else:
         from .detectors.yolo_detector import MultiStreamFaceDetectorYOLO
@@ -193,6 +198,18 @@ def main():
     if device_manager.device_count == 0:
         print("没有可用的旷视设备，将继续运行但不进行识别")
     
+    # 初始化告警推送
+    alarm_pusher = None
+    if alarm_config and alarm_config.enabled:
+        alarm_pusher = AlarmPusher(
+            server_url=alarm_config.server_url,
+            device_sn=alarm_config.device_sn,
+            device_id=alarm_config.device_id,
+            device_name=alarm_config.device_name,
+            verbose=True
+        )
+        print(f"告警推送已启用: {alarm_config.server_url}")
+    
     # 添加视频流
     detector.add_stream(
         stream_id=stream_config.stream_id,
@@ -202,8 +219,58 @@ def main():
     
     print("\n开始检测（按 Ctrl+C 停止）...\n")
     
+    # 识别统计
+    recognize_count = 0
+    recognize_success = 0
+    
+    def on_face_detected(face_info: dict):
+        """人脸检测回调：执行识别"""
+        nonlocal recognize_count, recognize_success
+        recognize_count += 1
+        
+        filepath = face_info['filepath']
+        background_path = face_info.get('background_path')
+        stream_name = face_info['stream_name']
+        
+        # 读取人脸图像
+        face_img = cv2.imread(filepath)
+        if face_img is None:
+            print(f"  [!] 无法读取人脸图像: {filepath}")
+            return
+        
+        # 在所有设备上尝试识别
+        for device_name in device_manager.device_names:
+            start_time = time.time()
+            device_name, result = device_manager.recognize_on_device(
+                device_name, face_img, args.conf_thresh
+            )
+            elapsed_ms = int((time.time() - start_time) * 1000)
+            
+            if result:
+                recognize_success += 1
+                confidence_pct = result.confidence_threshold * 100
+                print(f"  ✓ [识别成功] "
+                      f"face_id: {result.person_id}, "
+                      f"姓名: {result.person_name}, "
+                      f"置信度: {confidence_pct:.1f}%, "
+                      f"分组: {result.group_name} ({result.group_id}), "
+                      f"用时: {elapsed_ms}ms, "
+                      f"来源: {stream_name}")
+                
+                # 推送告警
+                if alarm_pusher:
+                    alarm_pusher.push_alarm(
+                        person_uuid=result.person_id,
+                        person_name=result.person_name,
+                        face_score=result.confidence_threshold,
+                        face_image_path=filepath,
+                        background_image_path=background_path
+                    )
+            else:
+                print(f"  - [未识别] 来源: {stream_name}, 用时: {elapsed_ms}ms")
+    
     try:
-        detector.start_detection()
+        detector.start_detection_with_callback(on_face_detected)
     except KeyboardInterrupt:
         print("\n接收到中断信号，正在停止...")
     finally:
@@ -211,8 +278,10 @@ def main():
         device_manager.logout_all()
         print("\n统计信息:")
         stats = detector.get_statistics()
-        print(f"  总计保存人脸: {stats.get('total_faces', 0)}")
+        print(f"  总计检测人脸: {stats.get('total_faces', 0)}")
         print(f"  过滤侧脸: {stats.get('total_filtered', 0)}")
+        print(f"  识别请求: {recognize_count}")
+        print(f"  识别成功: {recognize_success}")
 
 
 if __name__ == "__main__":
