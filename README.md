@@ -27,10 +27,22 @@ pip install -e ".[pytorch]"
 
 ```bash
 # PyTorch 模式
-face-recognition --model models/yolov8n-face-lindevs.pt --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --conf-thresh=0.7
+face-recognition --model models/yolov8n-face-lindevs.pt --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --yolo-conf-thresh=0.7 --megvii-conf-thresh=0.7
 
 # NPU 模式
-face-recognition --npu --model models/yolov8n-face.rknn --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --conf-thresh=0.7
+face-recognition \
+  --npu \
+  --model models/yolov8n-face.rknn \
+  --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 \
+  --megvii-ip 192.168.21.58 \
+  --megvii-user admin \
+  --megvii-pass Admin@123 \
+  --yolo-conf-thresh 0.5 \
+  --megvii-conf-thresh 0.7 \
+  --alarm-url http://192.168.18.159:10102/http_alarm_push \
+  --device-sn M014100932303000372 \
+  --device-name "人脸识别设备" \
+  --alarm-verbose
 
 # 带告警推送
 face-recognition \
@@ -39,7 +51,8 @@ face-recognition \
   --megvii-ip 192.168.21.58 \
   --megvii-user admin \
   --megvii-pass Admin@123 \
-  --conf-thresh 0.5 \
+  --yolo-conf-thresh 0.5 \
+  --megvii-conf-thresh 0.7 \
   --alarm-url http://192.168.18.159:10102/http_alarm_push \
   --device-sn M014100932303000372 \
   --device-name "人脸识别设备" \
@@ -53,7 +66,8 @@ face-recognition \
 | `--npu`           | False                     | 启用 NPU 加速                      |
 | `--target`        | `rk3588`                  | NPU 硬件平台（rk3588/rk3568）      |
 | `--model`         | `yolov8n-face.rknn`       | 模型文件路径                       |
-| `--conf-thresh`   | `0.5`                     | 检测/识别置信度阈值                |
+| `--yolo-conf-thresh` | `0.5`                  | YOLO 人脸检测置信度阈值            |
+| `--megvii-conf-thresh` | `0.7`                | 旷视人脸识别置信度阈值             |
 | `--input-size`    | `640`                     | 模型输入尺寸（0 表示使用原图尺寸） |
 | `--source`        | `0`                       | 视频源（摄像头索引/文件路径/RTSP） |
 | `--stream-name`   | `MainStream`              | 视频流名称                         |
@@ -108,12 +122,17 @@ face_recognition_npu/
 ## 模型转换 (NPU)
 
 ```bash
-# 1. 导出 ONNX
-yolo export model=yolov8n-face.pt format=onnx imgsz=640
+# 1. 导出 ONNX (注意：opset 必须 ≤ 19，RKNN Toolkit 不支持更高版本)
+yolo export model=yolov8n-face-lindevs.pt format=onnx opset=19 imgsz=640
 
-# 2. 转换 RKNN
+# 2. 将 ONNX 文件拷贝到 tools/ 目录
+cp yolov8n-face-lindevs.onnx tools/
+
+# 3. 在 项目 目录下运行转换
 python tools/convert_to_rknn.py
 ```
+
+> **注意**：RKNN Toolkit 2.3.2 仅支持 ONNX opset ≤ 19，如遇到 `Unsupport onnx opset` 错误，请重新导出并指定 `opset=19`。
 
 ## 旷视盒子部署
 
@@ -144,13 +163,16 @@ deact
 actrknn
 
 # 运行人脸识别（CPU 模式）
+cd /home/admin/dev/face_detection
+
 face-recognition \
   --model models/yolov8n-face-lindevs.pt \
   --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 \
   --megvii-ip 192.168.21.58 \
   --megvii-user admin \
   --megvii-pass Admin@123 \
-  --conf-thresh 0.5 \
+  --yolo-conf-thresh 0.5 \
+  --megvii-conf-thresh 0.7 \
   --alarm-url http://192.168.18.159:10102/http_alarm_push \
   --device-sn M014100932303000372 \
   --device-name "人脸识别设备" \
