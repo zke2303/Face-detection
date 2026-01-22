@@ -31,20 +31,62 @@ face-recognition --model models/yolov8n-face-lindevs.pt --source rtsp://admin:te
 
 # NPU 模式
 face-recognition --npu --model models/yolov8n-face.rknn --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --conf-thresh=0.7
+
+# 带告警推送
+face-recognition \
+  --model models/yolov8n-face-lindevs.pt \
+  --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 \
+  --megvii-ip 192.168.21.58 \
+  --megvii-user admin \
+  --megvii-pass Admin@123 \
+  --conf-thresh 0.5 \
+  --alarm-url http://192.168.18.159:10102/http_alarm_push \
+  --device-sn M014100932303000372 \
+  --device-name "人脸识别设备" \
+  --alarm-verbose
 ```
 
 ### 参数说明
 
-| 参数            | 默认值              | 说明                               |
-| --------------- | ------------------- | ---------------------------------- |
-| `--npu`         | False               | 启用 NPU 加速                      |
-| `--model`       | `yolov8n-face.rknn` | 模型文件路径                       |
-| `--source`      | `0`                 | 视频源                             |
-| `--megvii-ip`   | 必填                | 旷视设备 IP                        |
-| `--megvii-pass` | 必填                | 旷视设备密码                       |
-| `--conf-thresh` | `0.5`               | 检测置信度阈值                     |
-| `--input-size`  | `640`               | 模型输入尺寸（0 表示使用原图尺寸） |
-| `--output-dir`  | `faces_output`      | 输出目录                           |
+| 参数              | 默认值                    | 说明                               |
+| ----------------- | ------------------------- | ---------------------------------- |
+| `--npu`           | False                     | 启用 NPU 加速                      |
+| `--target`        | `rk3588`                  | NPU 硬件平台（rk3588/rk3568）      |
+| `--model`         | `yolov8n-face.rknn`       | 模型文件路径                       |
+| `--conf-thresh`   | `0.5`                     | 检测/识别置信度阈值                |
+| `--input-size`    | `640`                     | 模型输入尺寸（0 表示使用原图尺寸） |
+| `--source`        | `0`                       | 视频源（摄像头索引/文件路径/RTSP） |
+| `--stream-name`   | `MainStream`              | 视频流名称                         |
+| `--megvii-ip`     | 必填                      | 旷视设备 IP                        |
+| `--megvii-user`   | `admin`                   | 旷视设备用户名                     |
+| `--megvii-pass`   | 必填                      | 旷视设备密码                       |
+| `--megvii-port`   | `80`                      | 旷视设备端口                       |
+| `--output-dir`    | `faces_output`            | 输出目录                           |
+| `--csv-output`    | `recognition_results.csv` | 识别结果 CSV 文件                  |
+| `--alarm-url`     | 无                        | 告警服务器 URL                     |
+| `--device-sn`     | `UNKNOWN_SN`              | 设备序列号                         |
+| `--device-id`     | `1`                       | 设备 ID                            |
+| `--device-name`   | `FaceRecognition_Device`  | 设备名称                           |
+| `--alarm-verbose` | False                     | 启用详细告警日志                   |
+
+### 多视频源
+
+底层检测器支持同时处理多路视频流。通过 Python API 可添加多个视频源：
+
+```python
+from face_recognition_npu.detectors.yolo_detector import MultiStreamFaceDetectorYOLO
+
+detector = MultiStreamFaceDetectorYOLO(output_dir="faces_output", model_path="model.pt")
+
+# 添加多个视频流
+detector.add_stream(stream_id=1, source="rtsp://cam1/stream", stream_name="Camera1")
+detector.add_stream(stream_id=2, source="rtsp://cam2/stream", stream_name="Camera2")
+detector.add_stream(stream_id=3, source=0, stream_name="USBCamera")
+
+detector.start_detection_with_callback(on_face_detected)
+```
+
+> **注意**：当前 CLI 仅支持单个视频源，多视频源需通过 Python API 调用。
 
 ## 项目结构
 
@@ -58,8 +100,9 @@ face_recognition_npu/
 │   └── rknn_detector.py    # RKNN 检测器
 ├── recognizers/
 │   └── megvii.py       # 旷视识别器
-└── alarm/
-    └── pusher.py       # 告警推送
+├── alarm/
+│   └── pusher.py       # 告警推送
+└── utils/              # 工具模块
 ```
 
 ## 模型转换 (NPU)
@@ -70,6 +113,48 @@ yolo export model=yolov8n-face.pt format=onnx imgsz=640
 
 # 2. 转换 RKNN
 python tools/convert_to_rknn.py
+```
+
+## 旷视盒子部署
+
+### 连接设备
+
+使用 **root** 用户通过 SSH 连接到旷视盒子：
+
+```bash
+ssh root@<盒子IP>
+```
+
+### 虚拟环境
+
+盒子内预置了 RKNN 运行环境，使用以下命令管理：
+
+```bash
+# 激活虚拟环境
+actrknn
+
+# 退出虚拟环境
+deact
+```
+
+### 运行示例
+
+```bash
+# 激活环境
+actrknn
+
+# 运行人脸识别（CPU 模式）
+face-recognition \
+  --model models/yolov8n-face-lindevs.pt \
+  --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 \
+  --megvii-ip 192.168.21.58 \
+  --megvii-user admin \
+  --megvii-pass Admin@123 \
+  --conf-thresh 0.5 \
+  --alarm-url http://192.168.18.159:10102/http_alarm_push \
+  --device-sn M014100932303000372 \
+  --device-name "人脸识别设备" \
+  --alarm-verbose
 ```
 
 ## License

@@ -111,7 +111,10 @@ def parse_args():
     
     # 告警配置
     parser.add_argument('--alarm-url', type=str, help='Alarm server URL')
-    parser.add_argument('--device-sn', type=str, help='Device SN for alarm')
+    parser.add_argument('--device-sn', type=str, default='UNKNOWN_SN', help='Device SN for alarm')
+    parser.add_argument('--device-id', type=int, default=1, help='Device ID for alarm')
+    parser.add_argument('--device-name', type=str, default='FaceRecognition_Device', help='Device name for alarm')
+    parser.add_argument('--alarm-verbose', action='store_true', help='Enable verbose alarm logging')
     
     return parser.parse_args()
 
@@ -156,9 +159,9 @@ def main():
         alarm_config = AlarmConfig(
             enabled=True,
             server_url=args.alarm_url,
-            device_sn=args.device_sn or "UNKNOWN_SN",
-            device_id=1,
-            device_name="FaceRecognition_Device"
+            device_sn=args.device_sn,
+            device_id=args.device_id,
+            device_name=args.device_name
         )
     
     config = DetectorConfig(
@@ -208,7 +211,7 @@ def main():
             device_sn=alarm_config.device_sn,
             device_id=alarm_config.device_id,
             device_name=alarm_config.device_name,
-            verbose=True
+            verbose=args.alarm_verbose
         )
         print(f"告警推送已启用: {alarm_config.server_url}")
     
