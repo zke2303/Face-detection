@@ -197,6 +197,8 @@ def main():
     
     if device_manager.device_count == 0:
         print("没有可用的旷视设备，将继续运行但不进行识别")
+    else:
+        print(f"旷视识别置信度阈值: {args.conf_thresh * 100:.0f}%")
     
     # 初始化告警推送
     alarm_pusher = None
@@ -222,6 +224,7 @@ def main():
     # 识别统计
     recognize_count = 0
     recognize_success = 0
+    recognition_records = []  # 收集识别成功的记录
     
     def on_face_detected(face_info: dict):
         """人脸检测回调：执行识别"""
@@ -231,6 +234,7 @@ def main():
         filepath = face_info['filepath']
         background_path = face_info.get('background_path')
         stream_name = face_info['stream_name']
+        timestamp = face_info['timestamp']
         
         # 读取人脸图像
         face_img = cv2.imread(filepath)
@@ -257,12 +261,27 @@ def main():
                       f"用时: {elapsed_ms}ms, "
                       f"来源: {stream_name}")
                 
+                # 收集识别记录
+                recognition_records.append({
+                    'timestamp': timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                    'face_id': result.person_id,
+                    'person_name': result.person_name,
+                    'confidence': confidence_pct,
+                    'group_name': result.group_name,
+                    'group_id': result.group_id,
+                    'time_ms': elapsed_ms,
+                    'stream_name': stream_name,
+                    'face_image': filepath,
+                    'background_image': background_path
+                })
+                
                 # 推送告警
                 if alarm_pusher:
                     alarm_pusher.push_alarm(
                         person_uuid=result.person_id,
                         person_name=result.person_name,
-                        face_score=result.confidence_threshold,
+                        # TODO: 定死推送阈值 80
+                        face_score=80,
                         face_image_path=filepath,
                         background_image_path=background_path
                     )
@@ -276,12 +295,37 @@ def main():
     finally:
         detector.stop_detection()
         device_manager.logout_all()
-        print("\n统计信息:")
+        
+        # 使用 pandas 统计
+        print("\n" + "=" * 50)
+        print("统计信息:")
+        print("=" * 50)
         stats = detector.get_statistics()
         print(f"  总计检测人脸: {stats.get('total_faces', 0)}")
         print(f"  过滤侧脸: {stats.get('total_filtered', 0)}")
         print(f"  识别请求: {recognize_count}")
         print(f"  识别成功: {recognize_success}")
+        
+        if recognition_records:
+            df = pd.DataFrame(recognition_records)
+            
+            # 按人员统计
+            print("\n" + "-" * 50)
+            print("识别人员统计:")
+            print("-" * 50)
+            person_stats = df.groupby(['face_id', 'person_name']).agg({
+                'confidence': ['count', 'mean', 'min', 'max'],
+                'time_ms': 'mean'
+            }).round(1)
+            person_stats.columns = ['识别次数', '平均置信度%', '最低置信度%', '最高置信度%', '平均耗时ms']
+            person_stats = person_stats.reset_index()
+            person_stats.columns = ['face_id', '姓名', '识别次数', '平均置信度%', '最低置信度%', '最高置信度%', '平均耗时ms']
+            print(person_stats.to_string(index=False))
+            
+            # 保存到 CSV
+            csv_path = config.csv_output
+            df.to_csv(csv_path, index=False, encoding='utf-8-sig')
+            print(f"\n识别记录已保存到: {csv_path}")
 
 
 if __name__ == "__main__":

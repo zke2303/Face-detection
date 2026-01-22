@@ -27,10 +27,10 @@ pip install -e ".[pytorch]"
 
 ```bash
 # PyTorch 模式
-face-recognition --model models/yolov8n-face-lindevs.pt --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --conf-thresh=0.6
+face-recognition --model models/yolov8n-face-lindevs.pt --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --conf-thresh=0.7
 
 # NPU 模式
-face-recognition --npu --model models/yolov8n-face.rknn --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --conf-thresh=0.6
+face-recognition --npu --model models/yolov8n-face.rknn --source rtsp://admin:tentcoo2025@192.168.21.51:554/Streaming/Channels/101 --megvii-ip 192.168.21.58 --megvii-pass Admin@123 --input-size=0 --conf-thresh=0.7
 ```
 
 ### 参数说明
