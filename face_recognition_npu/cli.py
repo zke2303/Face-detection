@@ -95,6 +95,12 @@ def parse_args():
         help="使用 RK3588 NPU 加速 (自动启用 RKMPP 硬件解码)",
     )
     mode_group.add_argument(
+        "--async",
+        dest="async_mode",
+        action="store_true",
+        help="使用异步多线程模式 (解耦视频解码和人脸识别)",
+    )
+    mode_group.add_argument(
         "--target",
         type=str,
         default="rk3588",
@@ -238,6 +244,12 @@ def parse_args():
         default=4,
         help="最大工作线程数",
     )
+    output_group.add_argument(
+        "--queue-size",
+        type=int,
+        default=10,
+        help="异步模式队列大小 (默认: 10)",
+    )
 
     # 告警配置
     alarm_group = parser.add_argument_group("告警推送配置")
@@ -259,6 +271,174 @@ def parse_args():
     return parser.parse_args()
 
 
+def run_async_mode(args) -> None:
+    """
+    异步多线程模式入口
+    
+    使用生产者-消费者模式，主线程负责视频解码和YOLO检测，
+    识别线程负责调用旷视API进行人脸识别。
+    """
+    import numpy as np
+    from .async_pipeline import AsyncFaceRecognitionPipeline
+
+    print("\n" + "=" * 60)
+    print("  Face Recognition System (异步多线程模式)")
+    print("=" * 60)
+    print(f"模型文件: {args.model}")
+    print(f"视频源: {args.source}")
+    print(f"队列大小: {args.queue_size}")
+    print(f"识别线程数: {args.max_workers}")
+    print(f"旷视设备: {args.megvii_ip}")
+    print("=" * 60)
+
+    # 处理 source
+    source = args.source
+    if source.isdigit():
+        source = int(source)
+
+    # 处理 thresholds
+    yolo_thresh = args.yolo_conf_thresh
+    if args.conf_thresh is not None:
+        yolo_thresh = args.conf_thresh
+        print(f"警告: --conf-thresh 已弃用，请使用 --yolo-conf-thresh。当前使用值: {yolo_thresh}")
+
+    # 初始化旷视设备管理器
+    megvii_config = MegviiConfig(
+        device_ip=args.megvii_ip,
+        device_port=args.megvii_port,
+        username=args.megvii_user,
+        password=args.megvii_pass,
+        device_name=f"Megvii_{args.megvii_ip}",
+    )
+    
+    print("\n正在连接旷视设备...")
+    device_manager = MegviiDeviceManager([megvii_config])
+
+    if device_manager.device_count == 0:
+        print("! 没有可用的旷视设备，将继续运行但不进行识别")
+    else:
+        print(f"✓ 旷视识别置信度阈值: {args.megvii_conf_thresh * 100:.0f}%")
+
+    # 初始化告警推送
+    alarm_pusher = None
+    if args.alarm_url:
+        alarm_pusher = AlarmPusher(
+            server_url=args.alarm_url,
+            device_sn=args.device_sn,
+            device_id=args.device_id,
+            device_name=args.device_name,
+            verbose=args.alarm_verbose,
+        )
+        print(f"✓ 告警推送已启用: {args.alarm_url}")
+
+    # 识别统计
+    recognition_records = []
+    recognition_lock = threading.Lock()
+
+    def async_recognize_func(face_img: np.ndarray) -> dict:
+        """异步识别回调函数"""
+        if device_manager.device_count == 0:
+            return {"status": "no_device"}
+
+        result_dict = {"status": "no_match"}
+        
+        for device_name in device_manager.device_names:
+            start_time = time.time()
+            device_name, result = device_manager.recognize_on_device(
+                device_name, face_img, 0.0
+            )
+            elapsed_ms = int((time.time() - start_time) * 1000)
+
+            if result:
+                confidence_pct = result.score * 100
+                is_match = result.score >= args.megvii_conf_thresh
+
+                result_dict = {
+                    "status": "match" if is_match else "low_confidence",
+                    "person_id": result.person_id,
+                    "person_name": result.person_name,
+                    "confidence": confidence_pct,
+                    "group_name": result.group_name,
+                    "time_ms": elapsed_ms,
+                }
+
+                if is_match:
+                    # 收集识别记录
+                    with recognition_lock:
+                        recognition_records.append({
+                            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "face_id": result.person_id,
+                            "person_name": result.person_name,
+                            "confidence": confidence_pct,
+                            "group_name": result.group_name,
+                            "group_id": result.group_id,
+                            "time_ms": elapsed_ms,
+                        })
+
+                    # 推送告警
+                    if alarm_pusher:
+                        alarm_pusher.push_alarm(
+                            person_uuid=result.person_id,
+                            person_name=result.person_name,
+                            face_score=result.score,
+                            face_image_path=None,  # 异步模式不保存图片
+                            background_image_path=None,
+                        )
+
+        return result_dict
+
+    # 创建并运行异步管道
+    pipeline = AsyncFaceRecognitionPipeline(
+        video_source=source,
+        model_path=args.model,
+        queue_size=args.queue_size,
+        yolo_conf_threshold=yolo_thresh,
+        recognize_func=async_recognize_func,
+        num_recognition_workers=args.max_workers,
+    )
+
+    try:
+        pipeline.run()
+    finally:
+        device_manager.logout_all()
+
+        # 使用 pandas 统计
+        if recognition_records:
+            df = pd.DataFrame(recognition_records)
+
+            print("\n" + "-" * 50)
+            print("识别人员统计:")
+            print("-" * 50)
+            person_stats = (
+                df.groupby(["face_id", "person_name"])
+                .agg({"confidence": ["count", "mean", "min", "max"], "time_ms": "mean"})
+                .round(1)
+            )
+            person_stats.columns = [
+                "识别次数",
+                "平均置信度%",
+                "最低置信度%",
+                "最高置信度%",
+                "平均耗时ms",
+            ]
+            person_stats = person_stats.reset_index()
+            person_stats.columns = [
+                "face_id",
+                "姓名",
+                "识别次数",
+                "平均置信度%",
+                "最低置信度%",
+                "最高置信度%",
+                "平均耗时ms",
+            ]
+            print(person_stats.to_string(index=False))
+
+            # 保存到 CSV
+            csv_path = args.csv_output
+            df.to_csv(csv_path, index=False, encoding="utf-8-sig")
+            print(f"\n识别记录已保存到: {csv_path}")
+
+
 def main():
     args = parse_args()
 
@@ -266,6 +446,11 @@ def main():
     os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
         f"rtsp_transport;{args.rtsp_transport}"
     )
+
+    # 异步多线程模式
+    if args.async_mode:
+        run_async_mode(args)
+        return
 
     print("\n" + "=" * 60)
     print("  Face Recognition System (RK3588 NPU Accelerated)")
