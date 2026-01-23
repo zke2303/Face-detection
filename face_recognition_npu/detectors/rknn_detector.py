@@ -159,7 +159,7 @@ class RKNNFaceDetector:
         # RKNN 需要 4 维输入 [N, H, W, C]
         if len(input_data.shape) == 3:
             input_data = np.expand_dims(input_data, axis=0)
-        outputs = self.rknn.inference(inputs=[input_data])
+        outputs = self.rknn.inference(inputs=[input_data], data_format="nhwc")
         faces_data = self.postprocess(outputs, scale, pad)
         return faces_data
 
@@ -220,16 +220,90 @@ class MultiStreamFaceDetectorRKNN:
             print(f"硬件加速设置失败: {e}")
         return cap
 
+    def _create_capture(self, source, backend):
+        """创建视频捕获对象，支持 GStreamer/RKMPP/FFmpeg"""
+
+        # 针对 Rockchip 平台的 FFmpeg 硬件解码支持
+        if backend == "ffmpeg":
+            if isinstance(source, str):
+                print("正在尝试 FFmpeg 硬件解码 (RKMPP)...")
+                # 优先尝试 HEVC (H.265)，因为这是常见的监控格式且之前有相关错误
+                # 注意: OPENCV_FFMPEG_CAPTURE_OPTIONS 环境变量用于传递 FFmpeg 选项
+                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                    "rtsp_transport;tcp|video_codec;hevc_rkmpp"
+                )
+                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+                if cap.isOpened():
+                    # 注意：isOpened 不一定代表解码器初始化成功，往往需要读一帧才知道
+                    # 但在这里我们只能做到这一步
+                    print("FFmpeg: 已尝试配置 hevc_rkmpp")
+                    return self.set_hardware_acceleration(cap, backend)
+
+                # 如果失败，尝试 H.264
+                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                    "rtsp_transport;tcp|video_codec;h264_rkmpp"
+                )
+                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+                if cap.isOpened():
+                    print("FFmpeg: 已尝试配置 h264_rkmpp")
+                    return self.set_hardware_acceleration(cap, backend)
+            else:
+                # 非文件/RTSP源 (如USB摄像头)，直接使用 FFmpeg 后端但不强制编解码器
+                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+                if cap.isOpened():
+                    return self.set_hardware_acceleration(cap, backend)
+
+            # 如果失败，尝试 H.264
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                "rtsp_transport;tcp|video_codec;h264_rkmpp"
+            )
+            cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+            if cap.isOpened():
+                print("FFmpeg: 已尝试配置 h264_rkmpp")
+                return self.set_hardware_acceleration(cap, backend)
+
+        # 针对 Rockchip 平台的 GStreamer 硬件解码支持
+        if (
+            backend == "rkmpp"
+            and isinstance(source, str)
+            and source.startswith("rtsp://")
+        ):
+            # 尝试构建 H.265 硬件解码管道 (优先尝试 H.265，因为日志显示 hevc 错误)
+            pipeline = (
+                f"rtspsrc location={source} latency=200 ! "
+                "rtph265depay ! h265parse ! mppvideodec ! "
+                "videoconvert ! appsink"
+            )
+            print(f"尝试使用 GStreamer (RKMPP H.265) 管道: {pipeline}")
+            cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
+            if cap.isOpened():
+                return cap
+
+            # 如果 H.265 失败，尝试 H.264
+            pipeline_h264 = (
+                f"rtspsrc location={source} latency=200 ! "
+                "rtph264depay ! h264parse ! mppvideodec ! "
+                "videoconvert ! appsink"
+            )
+            print(f"尝试使用 GStreamer (RKMPP H.264) 管道: {pipeline_h264}")
+            cap = cv2.VideoCapture(pipeline_h264, cv2.CAP_GSTREAMER)
+            if cap.isOpened():
+                return cap
+
+            print("GStreamer 管道打开失败，回退到默认后端")
+
+        cap = cv2.VideoCapture(source)
+        return self.set_hardware_acceleration(cap, backend)
+
     def add_stream(self, stream_id, source, stream_name=None, backend=None):
         if stream_name is None:
             stream_name = f"stream_{stream_id}"
 
-        cap = cv2.VideoCapture(source)
+        cap = self._create_capture(source, backend)
         if not cap.isOpened():
             print(f"无法打开视频流: {source}")
             return False
 
-        cap = self.set_hardware_acceleration(cap, backend)
         fps = cap.get(cv2.CAP_PROP_FPS) or 25
 
         self.streams[stream_id] = {
@@ -310,7 +384,9 @@ class MultiStreamFaceDetectorRKNN:
                 print(f"视频流 {stream_info['name']} 读取失败，尝试重新连接...")
                 time.sleep(2)
                 cap.release()
-                cap = cv2.VideoCapture(stream_info["source"])
+                cap = self._create_capture(
+                    stream_info["source"], stream_info["backend"]
+                )
                 if cap.isOpened():
                     stream_info["cap"] = cap
                     print(f"视频流 {stream_info['name']} 重新连接成功")
@@ -319,7 +395,7 @@ class MultiStreamFaceDetectorRKNN:
             stream_info["frame_count"] += 1
             current_time = time.time()
 
-            if current_time - stream_info.get("last_detect_time", 0) >= 1.0:
+            if current_time - stream_info.get("last_detect_time", 0) >= 0.0:
                 stream_info["last_detect_time"] = current_time
                 faces, total_detected, filtered_count = self.detect_faces(frame)
                 stream_info["filtered_face_count"] += filtered_count
@@ -351,7 +427,7 @@ class MultiStreamFaceDetectorRKNN:
                         }
                     )
 
-            time.sleep(0.03)
+            time.sleep(0.001)
 
         cap.release()
         print(f"视频流 {stream_info['name']} 处理结束")

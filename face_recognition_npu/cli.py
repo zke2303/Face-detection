@@ -257,6 +257,11 @@ def main():
         backend=args.stream_backend,
     )
 
+    # 默认后端处理: 如果用户未指定且在NPU模式下，默认使用 FFmpeg RKMPP
+    if args.npu and stream_config.backend is None:
+        stream_config.backend = "ffmpeg"
+        print("NPU 模式下自动启用 FFmpeg 硬件解码后端 (RKMPP)")
+
     alarm_config = None
     if args.alarm_url:
         alarm_config = AlarmConfig(
