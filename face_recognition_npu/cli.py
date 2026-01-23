@@ -397,6 +397,7 @@ def run_async_mode(args) -> None:
         num_recognition_workers=args.max_workers,
         use_hw_decoder=not args.no_hw_decoder if hasattr(args, 'no_hw_decoder') else True,
         decoder_codec=args.decoder_codec if hasattr(args, 'decoder_codec') else "auto",
+        output_dir=args.output_dir,
     )
 
     try:

@@ -56,8 +56,8 @@ def convert_yolo_to_rknn(pt_model_path, rknn_model_path, target_platform='rk3588
 
 if __name__ == '__main__':
     # 1. 设置路径
-    onnx_model = 'yolov8n-face-lindevs.onnx'
-    rknn_model = 'yolov8n-face.rknn'
+    onnx_model = './model/yolov8n-face-lindevs.onnx'
+    rknn_model = './model/yolov8n-face.rknn'
     
     # 2. 如果您之前还没导出 ONNX，请确保该文件存在
     if not os.path.exists(onnx_model):

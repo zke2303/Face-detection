@@ -10,6 +10,7 @@
 """
 
 import cv2
+import os
 import time
 import threading
 import queue
@@ -62,6 +63,7 @@ class AsyncFaceRecognitionPipeline:
         save_background: bool = False,
         use_hw_decoder: bool = True,
         decoder_codec: str = "auto",
+        output_dir: str = "faces_output",
     ):
         """
         初始化异步人脸识别管道
@@ -76,6 +78,7 @@ class AsyncFaceRecognitionPipeline:
             save_background: 是否保存原始帧
             use_hw_decoder: 是否使用硬件解码 (RKMPP)
             decoder_codec: 解码器编码格式 (auto, h264, hevc)
+            output_dir: 人脸图片输出目录
         """
         self.video_source = video_source
         self.model_path = model_path
@@ -86,6 +89,11 @@ class AsyncFaceRecognitionPipeline:
         self.save_background = save_background
         self.use_hw_decoder = use_hw_decoder
         self.decoder_codec = decoder_codec
+        self.output_dir = output_dir
+        
+        # 创建输出目录
+        if not os.path.exists(output_dir):
+            os.makedirs(output_dir)
         
         # 线程控制
         self._stop_event = threading.Event()
@@ -144,8 +152,8 @@ class AsyncFaceRecognitionPipeline:
         """打开视频源（支持 RK3588 硬件解码）"""
         print(f"[Pipeline] 正在打开视频源: {self.video_source}")
         
-        # RKNN 模式且启用硬件解码时，使用 RK3588VideoCapture
-        if self._is_rknn and self.use_hw_decoder:
+        # 启用硬件解码时，尝试使用 RK3588VideoCapture
+        if self.use_hw_decoder:
             try:
                 from .utils.rk3588_decoder import create_rk3588_capture
                 self._cap = create_rk3588_capture(
@@ -256,7 +264,14 @@ class AsyncFaceRecognitionPipeline:
                                 x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
                                 conf = float(box.conf[0])
                                 
-                                face_img = frame[y1:y2, x1:x2].copy()
+                                # 扩展人脸区域
+                                expand = 40
+                                x1_exp = max(0, x1 - expand)
+                                y1_exp = max(0, y1 - expand)
+                                x2_exp = min(frame.shape[1], x2 + expand)
+                                y2_exp = min(frame.shape[0], y2 + expand)
+                                
+                                face_img = frame[y1_exp:y2_exp, x1_exp:x2_exp].copy()
                                 
                                 if face_img.size == 0:
                                     continue
@@ -292,6 +307,19 @@ class AsyncFaceRecognitionPipeline:
             except queue.Empty:
                 pass
     
+    def _save_face(self, face_img: np.ndarray, frame_id: int, person_name: str = None) -> str:
+        """保存人脸图片到输出目录"""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        if person_name:
+            # 清理文件名中的非法字符
+            safe_name = "".join(c for c in person_name if c.isalnum() or c in (' ', '-', '_')).strip()
+            filename = f"face_{frame_id}_{safe_name}_{timestamp}.jpg"
+        else:
+            filename = f"face_{frame_id}_{timestamp}.jpg"
+        filepath = os.path.join(self.output_dir, filename)
+        cv2.imwrite(filepath, face_img)
+        return filepath
+    
     def _consumer_loop(self, worker_id: int) -> None:
         """
         消费者循环（识别线程执行）
@@ -320,14 +348,20 @@ class AsyncFaceRecognitionPipeline:
                 
                 # 格式化输出识别结果
                 status = result.get("status", "unknown")
+                person_name = result.get("person_name")
+                
+                # 保存人脸图片
+                face_path = self._save_face(item.face_img, item.frame_id, person_name if status == "match" else None)
+                
                 if status == "match":
                     print(
                         f"  ✓ [识别成功] "
                         f"face_id: {result.get('person_id', 'N/A')}, "
-                        f"姓名: {result.get('person_name', 'N/A')}, "
+                        f"姓名: {person_name}, "
                         f"置信度: {result.get('confidence', 0):.1f}%, "
                         f"分组: {result.get('group_name', 'N/A')}, "
-                        f"用时: {result.get('time_ms', elapsed_ms)}ms"
+                        f"用时: {result.get('time_ms', elapsed_ms)}ms, "
+                        f"图片: {os.path.basename(face_path)}"
                     )
                 elif status == "low_confidence":
                     print(
