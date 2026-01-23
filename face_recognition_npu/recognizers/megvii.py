@@ -21,11 +21,12 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 @dataclass
 class FaceRecognizeResult:
     """人脸识别结果"""
+
     person_id: str
     person_name: str
     group_name: str
     group_id: str
-    confidence_threshold: float
+    score: float
     image_data: str
     time_ms: int
     device_name: str
@@ -41,8 +42,8 @@ class MegviiMegcubeFaceRecognizer:
         self.sign_str = None
         self.login_time = None
 
-        base_url = f'http://{params.get("DEVICE_IP")}:{params.get("DEVICE_PORT")}'
-        self.base_url = base_url.rstrip('/')
+        base_url = f"http://{params.get('DEVICE_IP')}:{params.get('DEVICE_PORT')}"
+        self.base_url = base_url.rstrip("/")
 
         if not self.login(params.get("USERNAME"), params.get("PASSWORD")):
             raise Exception("登录失败，程序退出")
@@ -74,7 +75,7 @@ class MegviiMegcubeFaceRecognizer:
             login_payload = {
                 "session_id": self.session_id,
                 "username": username,
-                "password": encrypted_pwd
+                "password": encrypted_pwd,
             }
 
             response = self.session.post(login_url, json=login_payload)
@@ -104,7 +105,7 @@ class MegviiMegcubeFaceRecognizer:
     def _get_auth_headers(self) -> dict:
         return {
             "Content-Type": "application/json",
-            "cookie": f"sessionID={self.session_id}"
+            "cookie": f"sessionID={self.session_id}",
         }
 
     def logout(self) -> bool:
@@ -131,21 +132,27 @@ class MegviiMegcubeFaceRecognizer:
             print(f"登出过程中发生错误: {e}")
             return False
 
-    def search_face(self, image_data: bytes, search_params: Optional[dict] = None, 
-                    confidence_threshold: float = 0.7) -> Optional[FaceRecognizeResult]:
+    def search_face(
+        self,
+        image_data: bytes,
+        search_params: Optional[dict] = None,
+        confidence_threshold: float = 0.7,
+    ) -> Optional[FaceRecognizeResult]:
         """人脸搜索接口 (1:N人脸识别)"""
         if not self.session_id:
             raise Exception("请先登录")
 
         if search_params is None:
             search_params = {
-                "search_data": [{
-                    "face_data_type": "jpg",
-                    "groups": [{"group_id": "1"}],
-                    "liveness_enabled": False,
-                    "feature_upload": False,
-                    "face_num": 3
-                }]
+                "search_data": [
+                    {
+                        "face_data_type": "jpg",
+                        "groups": [{"group_id": "1"}],
+                        "liveness_enabled": False,
+                        "feature_upload": False,
+                        "face_num": 3,
+                    }
+                ]
             }
 
         search_url = f"{self.base_url}/face_manager/search_face"
@@ -153,7 +160,7 @@ class MegviiMegcubeFaceRecognizer:
 
         files = {
             "faces_info": (None, search_json, "application/json"),
-            "face": ("face_image.jpg", image_data, "image/jpeg")
+            "face": ("face_image.jpg", image_data, "image/jpeg"),
         }
 
         headers = self._get_auth_headers()
@@ -167,33 +174,37 @@ class MegviiMegcubeFaceRecognizer:
         response_data = response.json()
 
         if response_data.get("code") != 0:
-            raise Exception(f'请求失败: {response_data.get("message")}')
+            raise Exception(f"请求失败: {response_data.get('message')}")
 
         person_result = None
 
         try:
             person_score = confidence_threshold * 100
             search_results = response_data.get("data", {}).get("search_result", [])
-            
+
             if not search_results:
                 return None
-            
+
             search_result = search_results[0]
             persons = search_result.get("persons", [])
-            
+
             if not persons:
                 return None
-            
+
             person = persons[0]
             person_actual_score = person.get("score", 0)
-            
+
             if person_actual_score > person_score:
                 person_result = FaceRecognizeResult(
                     person_id=person.get("person_id", ""),
                     person_name=person.get("person_name", ""),
-                    group_name=person.get("groups", [{}])[0].get("group_name", "") if person.get("groups") else "",
-                    group_id=person.get("groups", [{}])[0].get("group_id", "") if person.get("groups") else "",
-                    confidence_threshold=person_actual_score/100,
+                    group_name=person.get("groups", [{}])[0].get("group_name", "")
+                    if person.get("groups")
+                    else "",
+                    group_id=person.get("groups", [{}])[0].get("group_id", "")
+                    if person.get("groups")
+                    else "",
+                    score=person_actual_score / 100,
                     image_data=base64.b64encode(image_data).decode("utf-8"),
                     time_ms=int(time.time() * 1000),
                     device_name="",
@@ -204,16 +215,20 @@ class MegviiMegcubeFaceRecognizer:
 
         return person_result
 
-    def recognize_faces(self, frame: np.ndarray, confidence_threshold: float = 0.7) -> Optional[FaceRecognizeResult]:
+    def recognize_faces(
+        self, frame: np.ndarray, confidence_threshold: float = 0.7
+    ) -> Optional[FaceRecognizeResult]:
         """从图像帧识别人脸"""
-        success, encoded_image = cv2.imencode('.jpg', frame)
+        success, encoded_image = cv2.imencode(".jpg", frame)
         if not success:
             return None
         image_data = encoded_image.tobytes()
         return self.search_face(image_data, confidence_threshold=confidence_threshold)
 
-    def recognize_faces_from_file(self, image_path: str, confidence_threshold: float = 0.7) -> Optional[FaceRecognizeResult]:
+    def recognize_faces_from_file(
+        self, image_path: str, confidence_threshold: float = 0.7
+    ) -> Optional[FaceRecognizeResult]:
         """从文件识别人脸"""
-        with open(image_path, 'rb') as f:
+        with open(image_path, "rb") as f:
             image_data = f.read()
         return self.search_face(image_data, confidence_threshold=confidence_threshold)

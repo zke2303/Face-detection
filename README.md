@@ -6,8 +6,8 @@
 
 - 🔍 **YOLOv8 人脸检测**：高精度实时检测
 - 🚀 **NPU 加速**：支持瑞芯微 RK3588/RK3568 NPU
-- 🔗 **旷视集成**：与旷视 Megcube 设备无缝对接
-- 📹 **多路视频流**：支持 RTSP、USB 摄像头、视频文件
+- 🔗 **旷视集成**：与旷视 Megcube 设备无缝对接，支持显示未识别人员的最佳匹配置信度
+- 📹 **多路视频流**：支持 RTSP、USB 摄像头、视频文件，支持硬解加速
 - ⚡ **告警推送**：识别成功后自动推送告警
 - 📊 **结果导出**：识别结果保存为 CSV
 
@@ -66,14 +66,19 @@ face-recognition \
 | `--npu`           | False                     | 启用 NPU 加速                      |
 | `--target`        | `rk3588`                  | NPU 硬件平台（rk3588/rk3568）      |
 | `--model`         | `yolov8n-face.rknn`       | 模型文件路径                       |
+| `--device`        | `None`                    | PyTorch 推理设备 (如 `cpu`, `cuda:0`) |
 | `--yolo-conf-thresh` | `0.5`                  | YOLO 人脸检测置信度阈值            |
 | `--megvii-conf-thresh` | `0.7`                | 旷视人脸识别置信度阈值             |
+| `--frontal-only`  | `True`                    | 仅检测正脸 (过滤侧脸)              |
+| `--frontal-threshold` | `0.5`                 | 正脸判断阈值                       |
 | `--input-size`    | `640`                     | 模型输入尺寸（0 表示使用原图尺寸） |
 | `--source`        | `0`                       | 视频源（摄像头索引/文件路径/RTSP） |
 | `--stream-name`   | `MainStream`              | 视频流名称                         |
-| `--megvii-ip`     | 必填                      | 旷视设备 IP                        |
+| `--stream-backend`| `None`                    | 视频流硬解后端 (如 `vaapi`, `cuda`, `dxva2`) |
+| `--max-workers`   | `4`                       | 并发处理线程数                     |
+| `--megvii-ip`     | `192.168.1.100`           | 旷视设备 IP                        |
 | `--megvii-user`   | `admin`                   | 旷视设备用户名                     |
-| `--megvii-pass`   | 必填                      | 旷视设备密码                       |
+| `--megvii-pass`   | `admin`                   | 旷视设备密码                       |
 | `--megvii-port`   | `80`                      | 旷视设备端口                       |
 | `--output-dir`    | `faces_output`            | 输出目录                           |
 | `--csv-output`    | `recognition_results.csv` | 识别结果 CSV 文件                  |

@@ -93,6 +93,12 @@ def parse_args():
         help="Path to model file (.pt for PyTorch, .rknn for NPU)",
     )
     parser.add_argument(
+        "--device",
+        type=str,
+        default=None,
+        help="Computing device (e.g., 'cpu', 'cuda') for PyTorch mode",
+    )
+    parser.add_argument(
         "--yolo-conf-thresh",
         type=float,
         default=0.5,
@@ -103,6 +109,18 @@ def parse_args():
         type=float,
         default=None,
         help="(Deprecated) Alias for --yolo-conf-thresh",
+    )
+    parser.add_argument(
+        "--frontal-only",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Only detect frontal faces",
+    )
+    parser.add_argument(
+        "--frontal-threshold",
+        type=float,
+        default=0.5,
+        help="Threshold for frontal face detection",
     )
     parser.add_argument(
         "--input-size",
@@ -121,16 +139,25 @@ def parse_args():
     parser.add_argument(
         "--stream-name", type=str, default="MainStream", help="Name of the video stream"
     )
+    parser.add_argument(
+        "--stream-backend",
+        type=str,
+        default=None,
+        help="Video stream backend (e.g., vaapi, cuda, dxva2)",
+    )
 
     # 旷视设备配置
     parser.add_argument(
-        "--megvii-ip", type=str, required=True, help="Megvii device IP address"
+        "--megvii-ip",
+        type=str,
+        default="192.168.1.100",
+        help="Megvii device IP address",
     )
     parser.add_argument(
         "--megvii-user", type=str, default="admin", help="Megvii device username"
     )
     parser.add_argument(
-        "--megvii-pass", type=str, required=True, help="Megvii device password"
+        "--megvii-pass", type=str, default="admin", help="Megvii device password"
     )
     parser.add_argument(
         "--megvii-port", type=str, default="80", help="Megvii device port"
@@ -154,6 +181,12 @@ def parse_args():
         type=str,
         default="recognition_results.csv",
         help="CSV file for recognition results",
+    )
+    parser.add_argument(
+        "--max-workers",
+        type=int,
+        default=4,
+        help="Max workers for processing",
     )
 
     # 告警配置
@@ -207,10 +240,19 @@ def main():
     )
 
     yolo_config = YOLOConfig(
-        model_path=args.model, conf_threshold=yolo_thresh, frontal_only=True
+        model_path=args.model,
+        device=args.device,
+        conf_threshold=yolo_thresh,
+        frontal_only=args.frontal_only,
+        frontal_threshold=args.frontal_threshold,
     )
 
-    stream_config = StreamConfig(stream_id=1, source=source, name=args.stream_name)
+    stream_config = StreamConfig(
+        stream_id=1,
+        source=source,
+        name=args.stream_name,
+        backend=args.stream_backend,
+    )
 
     alarm_config = None
     if args.alarm_url:
@@ -230,6 +272,7 @@ def main():
         csv_output=args.csv_output,
         alarm=alarm_config,
         recognition_threshold=args.megvii_conf_thresh,
+        max_workers=args.max_workers,
     )
 
     # 根据模式选择检测器
@@ -242,6 +285,8 @@ def main():
             output_dir=config.output_dir,
             model_path=config.yolo.model_path,
             conf_threshold=config.yolo.conf_threshold,
+            frontal_only=config.yolo.frontal_only,
+            frontal_threshold=config.yolo.frontal_threshold,
             target_platform=args.target,
             input_size=args.input_size,
         )
@@ -252,7 +297,10 @@ def main():
         detector = MultiStreamFaceDetectorYOLO(
             output_dir=config.output_dir,
             model_path=config.yolo.model_path,
+            device=config.yolo.device,
             conf_threshold=config.yolo.conf_threshold,
+            frontal_only=config.yolo.frontal_only,
+            frontal_threshold=config.yolo.frontal_threshold,
         )
 
     # 初始化旷视设备
@@ -281,6 +329,7 @@ def main():
         stream_id=stream_config.stream_id,
         source=stream_config.source,
         stream_name=stream_config.name,
+        backend=stream_config.backend,
     )
 
     print("\n开始检测（按 Ctrl+C 停止）...\n")
@@ -309,51 +358,66 @@ def main():
         # 在所有设备上尝试识别
         for device_name in device_manager.device_names:
             start_time = time.time()
+            # 使用 0 阈值以获取最佳匹配结果，无论置信度如何
             device_name, result = device_manager.recognize_on_device(
-                device_name, face_img, args.megvii_conf_thresh
+                device_name, face_img, 0.0
             )
             elapsed_ms = int((time.time() - start_time) * 1000)
 
             if result:
-                recognize_success += 1
-                confidence_pct = result.confidence_threshold * 100
-                print(
-                    f"  ✓ [识别成功] "
-                    f"face_id: {result.person_id}, "
-                    f"姓名: {result.person_name}, "
-                    f"置信度: {confidence_pct:.1f}%, "
-                    f"分组: {result.group_name} ({result.group_id}), "
-                    f"用时: {elapsed_ms}ms, "
-                    f"来源: {stream_name}"
-                )
+                confidence_pct = result.score * 100
+                is_match = result.score >= args.megvii_conf_thresh
 
-                # 收集识别记录
-                recognition_records.append(
-                    {
-                        "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
-                        "face_id": result.person_id,
-                        "person_name": result.person_name,
-                        "confidence": confidence_pct,
-                        "group_name": result.group_name,
-                        "group_id": result.group_id,
-                        "time_ms": elapsed_ms,
-                        "stream_name": stream_name,
-                        "face_image": filepath,
-                        "background_image": background_path,
-                    }
-                )
+                if is_match:
+                    recognize_success += 1
+                    print(
+                        f"  ✓ [识别成功] "
+                        f"face_id: {result.person_id}, "
+                        f"姓名: {result.person_name}, "
+                        f"置信度: {confidence_pct:.1f}%, "
+                        f"分组: {result.group_name} ({result.group_id}), "
+                        f"用时: {elapsed_ms}ms, "
+                        f"来源: {stream_name}"
+                    )
 
-                # 推送告警
-                if alarm_pusher:
-                    alarm_pusher.push_alarm(
-                        person_uuid=result.person_id,
-                        person_name=result.person_name,
-                        face_score=result.score,
-                        face_image_path=filepath,
-                        background_image_path=background_path,
+                    # 收集识别记录
+                    recognition_records.append(
+                        {
+                            "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                            "face_id": result.person_id,
+                            "person_name": result.person_name,
+                            "confidence": confidence_pct,
+                            "group_name": result.group_name,
+                            "group_id": result.group_id,
+                            "time_ms": elapsed_ms,
+                            "stream_name": stream_name,
+                            "face_image": filepath,
+                            "background_image": background_path,
+                        }
+                    )
+
+                    # 推送告警
+                    if alarm_pusher:
+                        alarm_pusher.push_alarm(
+                            person_uuid=result.person_id,
+                            person_name=result.person_name,
+                            face_score=result.score,
+                            face_image_path=filepath,
+                            background_image_path=background_path,
+                        )
+                else:
+                    # 识别到了人，但置信度不足
+                    print(
+                        f"  - [未识别] "
+                        f"最佳匹配: {result.person_name} ({confidence_pct:.1f}%), "
+                        f"来源: {stream_name}, "
+                        f"用时: {elapsed_ms}ms"
                     )
             else:
-                print(f"  - [未识别] 来源: {stream_name}, 用时: {elapsed_ms}ms")
+                # 连最相似的人都没找到（通常是图片质量问题或没有人脸）
+                print(
+                    f"  - [未识别] 无匹配人脸, 来源: {stream_name}, 用时: {elapsed_ms}ms"
+                )
 
     try:
         detector.start_detection_with_callback(on_face_detected)
