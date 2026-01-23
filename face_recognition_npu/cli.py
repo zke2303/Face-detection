@@ -166,7 +166,31 @@ def parse_args():
         type=str,
         default="rkmpp",
         choices=["rkmpp", "ffmpeg", "gstreamer", "default"],
-        help="解码后端 (默认: rkmpp, NPU 模式自动选择)",
+        help="解码后端 (rkmpp, ffmpeg, gstreamer, default)",
+    )
+    decoder_group.add_argument(
+        "--decoder-codec",
+        type=str,
+        default="auto",
+        choices=["auto", "h264", "hevc", "h265"],
+        help="视频编码格式 (auto, h264, hevc)",
+    )
+    decoder_group.add_argument(
+        "--force-h264",
+        action="store_true",
+        help="强制使用 H.264 解码 (解决 H.265 兼容性问题)",
+    )
+    decoder_group.add_argument(
+        "--no-hw-decoder",
+        action="store_true",
+        help="禁用硬件解码 (使用软件解码)",
+    )
+    decoder_group.add_argument(
+        "--rtsp-transport",
+        type=str,
+        default="tcp",
+        choices=["tcp", "udp"],
+        help="RTSP 传输协议 (tcp, udp)",
     )
     decoder_group.add_argument(
         "--decoder-codec",
@@ -305,13 +329,20 @@ def main():
         frontal_threshold=args.frontal_threshold,
     )
 
-    # 确定解码后端
+    # 确定解码后端和编码格式
     decoder_backend = args.decoder_backend
+    decoder_codec = args.decoder_codec
+
     if args.npu and decoder_backend == "rkmpp":
-        # NPU 模式下使用 RKMPP
+        # NPU 模式使用 RKMPP
         decoder_backend = "rkmpp"
     elif args.no_hw_decoder:
         decoder_backend = "default"
+
+    # 强制 H.264 参数优先级最高
+    if args.force_h264:
+        decoder_codec = "h264"
+        print("强制使用 H.264 解码模式 (解决 H.265 兼容性问题)")
 
     stream_config = StreamConfig(
         stream_id=1,
@@ -400,7 +431,7 @@ def main():
             source=source,
             stream_name=stream_config.name,
             backend=decoder_backend,
-            codec=args.decoder_codec,
+            codec=decoder_codec,
         )
     else:
         detector.add_stream(

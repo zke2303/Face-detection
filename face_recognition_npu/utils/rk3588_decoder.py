@@ -6,6 +6,7 @@ RK3588 FFmpeg 硬件解码工具模块
 
 import os
 import subprocess
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Tuple
@@ -157,7 +158,7 @@ def build_ffmpeg_options(
     detected_codec: Optional[VideoCodec] = None,
 ) -> str:
     """
-    构建 FFmpeg 捕获选项字符串
+    构建 FFmpeg 捕获选项字符串，增强 H.265 解码健壮性
 
     Args:
         config: 解码器配置
@@ -169,31 +170,46 @@ def build_ffmpeg_options(
     """
     options = []
 
-    # RTSP 传输协议
+    # RTSP 传输协议和网络选项
     if source.startswith("rtsp://"):
         options.append(f"rtsp_transport;{config.rtsp_transport}")
         options.append(f"stimeout;{config.timeout}")
         options.append(f"buffer_size;{config.buffer_size}")
 
+        # H.265 解码增强选项
+        options.append("rtsp_flags;prefer_tcp")
+        options.append("max_delay;500000")  # 500ms 最大延迟
+        options.append("reorder_queue_size;0")  # 禁用重排序队列
+        options.append("skip_frame;no_skip")  # 不跳帧
+
     # 确定使用的编码格式
     codec = detected_codec if detected_codec else config.codec
     if codec == VideoCodec.AUTO:
-        # 自动模式：优先尝试 H.265，因为监控摄像头常用
+        # 自动模式：优先尝试 H.265，但会回退
         codec = VideoCodec.H265
 
     # 设置硬件解码器
     if config.backend == DecoderBackend.RKMPP:
         if codec == VideoCodec.H265:
             options.append("video_codec;hevc_rkmpp")
+            # H.265 特定选项，增强解码稳定性
+            options.append("hwaccel_flags;allow_software")
+            options.append("threads;1")  # 单线程解码减少竞争
         elif codec == VideoCodec.H264:
             options.append("video_codec;h264_rkmpp")
         elif codec == VideoCodec.VP9:
             options.append("video_codec;vp9_rkmpp")
 
-    # 低延迟选项
+    # 通用解码选项，增强稳定性
     if config.low_latency:
         options.append("fflags;nobuffer")
         options.append("flags;low_delay")
+        options.append("thread_type;slice")  # 切片多线程
+        options.append("threads;2")  # 2线程解码
+
+    # 错误恢复选项
+    options.append("err_detect;crccheck+explode")  # 启用 CRC 检查
+    options.append("max_muxing_queue_size;1024")  # 增大队列大小
 
     return "|".join(options)
 
@@ -242,6 +258,7 @@ class RK3588VideoCapture:
     RK3588 优化的视频捕获类
 
     支持 RKMPP 硬件解码，自动检测编码格式，提供回退机制。
+    增强 H.265 解码错误处理和自动重试。
     """
 
     def __init__(
@@ -264,6 +281,10 @@ class RK3588VideoCapture:
         self.detected_codec: Optional[VideoCodec] = None
         self.using_hardware: bool = False
         self.backend_name: str = "unknown"
+        self.decode_errors: int = 0  # 解码错误计数
+        self.max_decode_errors: int = 10  # 最大允许错误数
+        self.last_error_time: float = 0
+        self.error_backoff_time: float = 5.0  # 错误后退避时间
 
         # 自动检测编码格式
         if auto_detect_codec and isinstance(source, str):
@@ -404,10 +425,46 @@ class RK3588VideoCapture:
         return self.cap is not None and self.cap.isOpened()
 
     def read(self) -> Tuple[bool, any]:
-        """读取一帧"""
+        """
+        读取一帧，带 H.265 解码错误处理
+
+        Returns:
+            Tuple[bool, any]: (是否成功, 帧数据)
+        """
         if self.cap is None:
             return False, None
-        return self.cap.read()
+
+        ret, frame = self.cap.read()
+
+        # 检查是否是 H.265 解码错误
+        if not ret and self.detected_codec == VideoCodec.H265:
+            current_time = time.time()
+            if current_time - self.last_error_time > self.error_backoff_time:
+                self.decode_errors += 1
+                self.last_error_time = current_time
+
+                print(f"H.265 解码错误 #{self.decode_errors}: 尝试恢复...")
+
+                if self.decode_errors >= self.max_decode_errors:
+                    print("H.265 解码错误过多，尝试切换到 H.264 解码")
+                    # 强制切换到 H.264 并重连
+                    self.detected_codec = VideoCodec.H264
+                    if self.reconnect():
+                        print("✓ 已切换到 H.264 解码模式")
+                        # 递归调用自己重新读取
+                        return self.read()
+
+                # 短时间重试
+                time.sleep(0.1)
+                ret, frame = self.cap.read()
+
+        elif ret:
+            # 成功读取，重置错误计数
+            if self.decode_errors > 0:
+                print(f"✓ H.265 解码恢复正常")
+            self.decode_errors = 0
+
+        return ret, frame
 
     def get(self, prop_id: int):
         """获取视频属性"""
@@ -428,10 +485,39 @@ class RK3588VideoCapture:
             self.cap = None
 
     def reconnect(self) -> bool:
-        """重新连接视频流"""
+        """
+        重新连接视频流，支持编码格式切换
+
+        Returns:
+            bool: 是否重连成功
+        """
         self.release()
-        self._open()
-        return self.isOpened()
+
+        # 如果是 H.265 解码错误导致的重连，尝试 H.264
+        if (
+            self.decode_errors >= self.max_decode_errors
+            and self.detected_codec == VideoCodec.H265
+        ):
+            print("因 H.265 解码错误过多，尝试切换到 H.264 模式重连")
+            original_codec = self.detected_codec
+            self.detected_codec = VideoCodec.H264
+
+            self._open()
+
+            if not self.isOpened():
+                print("H.264 模式重连失败，回到原始编码格式")
+                self.detected_codec = original_codec
+                self._open()
+        else:
+            self._open()
+
+        success = self.isOpened()
+        if success:
+            print(f"✓ 视频流重连成功，当前解码器: {self.backend_name}")
+        else:
+            print("✗ 视频流重连失败")
+
+        return success
 
     def get_info(self) -> dict:
         """获取视频流信息"""
