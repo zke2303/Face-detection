@@ -3,6 +3,12 @@ YOLOv8 人脸检测器 (RKNN NPU 加速版)
 
 该模块实现了在瑞芯微 (Rockchip) NPU 上运行 YOLOv8 人脸检测的逻辑。
 支持 RK3588, RK3568, RK3566 等系列芯片。
+
+特性:
+- RKNN NPU 硬件加速推理
+- RKMPP FFmpeg 硬件视频解码
+- 自动编码格式检测 (H.264/H.265)
+- 多视频流并行处理
 """
 
 import os
@@ -12,6 +18,18 @@ import time
 from datetime import datetime
 import threading
 import queue
+from typing import Optional, Dict, Any, List, Tuple
+
+# 导入 RK3588 硬件解码工具
+from ..utils.rk3588_decoder import (
+    RK3588VideoCapture,
+    RK3588DecoderConfig,
+    DecoderBackend,
+    VideoCodec,
+    check_rkmpp_available,
+    check_ffmpeg_rkmpp_codecs,
+    create_rk3588_capture,
+)
 
 # 尝试导入 rknnlite (用于板卡端运行)
 try:
@@ -28,6 +46,31 @@ except ImportError:
     except ImportError:
         RKNN_AVAILABLE = False
         RKNN_TYPE = None
+
+
+def print_rk3588_info():
+    """打印 RK3588 硬件加速信息"""
+    print("\n" + "=" * 50)
+    print("RK3588 硬件加速状态")
+    print("=" * 50)
+
+    # NPU 状态
+    print(f"NPU (RKNN): {'✓ 可用' if RKNN_AVAILABLE else '✗ 不可用'}")
+    if RKNN_AVAILABLE:
+        print(f"  API 类型: {RKNN_TYPE}")
+
+    # RKMPP 状态
+    rkmpp_available = check_rkmpp_available()
+    print(f"视频解码 (RKMPP): {'✓ 可用' if rkmpp_available else '✗ 不可用'}")
+
+    if rkmpp_available:
+        codecs = check_ffmpeg_rkmpp_codecs()
+        print("  支持的硬件编解码器:")
+        for codec, available in codecs.items():
+            status = "✓" if available else "✗"
+            print(f"    {status} {codec}")
+
+    print("=" * 50 + "\n")
 
 
 class RKNNFaceDetector:
@@ -168,20 +211,48 @@ class RKNNFaceDetector:
 
 
 class MultiStreamFaceDetectorRKNN:
-    """多路视频流人脸检测器 (RKNN NPU 加速版)"""
+    """
+    多路视频流人脸检测器 (RKNN NPU 加速版)
+
+    特性:
+    - 使用 RKNN NPU 进行 YOLOv8 人脸检测推理
+    - 使用 RKMPP 进行 FFmpeg 硬件视频解码
+    - 支持多路 RTSP/本地视频流并行处理
+    - 自动检测视频编码格式 (H.264/H.265)
+    - 智能回退机制：硬件解码失败时自动切换软件解码
+    """
 
     FACE_EXPAND_PIXELS = 80
 
     def __init__(
         self,
-        output_dir="detected_faces_rknn",
-        model_path="yolov8n-face.rknn",
-        conf_threshold=0.5,
-        frontal_only=True,
-        frontal_threshold=0.3,
-        target_platform="rk3588",
-        input_size=640,
+        output_dir: str = "detected_faces_rknn",
+        model_path: str = "yolov8n-face.rknn",
+        conf_threshold: float = 0.5,
+        frontal_only: bool = True,
+        frontal_threshold: float = 0.3,
+        target_platform: str = "rk3588",
+        input_size: int = 640,
+        use_hw_decoder: bool = True,
+        decoder_codec: str = "auto",
     ):
+        """
+        初始化 RK3588 NPU 人脸检测器
+
+        Args:
+            output_dir: 人脸图片输出目录
+            model_path: RKNN 模型文件路径
+            conf_threshold: 检测置信度阈值
+            frontal_only: 是否只保留正脸
+            frontal_threshold: 正脸判断阈值
+            target_platform: 目标平台 (rk3588, rk3568, rk3566)
+            input_size: 模型输入尺寸 (0 表示使用原图)
+            use_hw_decoder: 是否使用硬件解码
+            decoder_codec: 解码器编码格式 (auto, h264, hevc)
+        """
+        # 打印硬件加速状态
+        print_rk3588_info()
+
         self.output_dir = output_dir
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
@@ -195,126 +266,94 @@ class MultiStreamFaceDetectorRKNN:
         self.conf_threshold = conf_threshold
         self.frontal_only = frontal_only
         self.frontal_threshold = frontal_threshold
+        self.use_hw_decoder = use_hw_decoder
+        self.decoder_codec = decoder_codec
 
-        self.streams = {}
+        self.streams: Dict[Any, Dict] = {}
         self.is_running = False
-        self.face_queue = queue.Queue()
+        self.face_queue: queue.Queue = queue.Queue()
 
-    def set_hardware_acceleration(self, cap, backend=None):
-        """设置视频解码硬件加速后端"""
-        try:
-            if backend is None:
-                cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY)
-            elif backend == "vaapi":
-                cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_VAAPI)
-            elif backend == "dxva2":
-                cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_DXVA2)
-            elif backend == "d3d11":
-                cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_D3D11)
-            else:
-                cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE)
+    def _create_capture(
+        self, source, backend: Optional[str] = None, codec: Optional[str] = None
+    ) -> RK3588VideoCapture:
+        """
+        创建视频捕获对象，自动选择最优解码方式
 
-            backend_name = backend if backend else "Default (ANY)"
-            print(f"视频解码方式: {backend_name}")
-        except Exception as e:
-            print(f"硬件加速设置失败: {e}")
+        Args:
+            source: 视频源 (摄像头索引、文件路径或 RTSP URL)
+            backend: 解码后端 (rkmpp, ffmpeg, gstreamer, default)
+            codec: 编码格式 (auto, h264, hevc)
+
+        Returns:
+            RK3588VideoCapture: 视频捕获对象
+        """
+        # 确定后端
+        if backend is None:
+            backend = "rkmpp" if self.use_hw_decoder else "default"
+
+        # 确定编码格式
+        if codec is None:
+            codec = self.decoder_codec
+
+        # 创建优化的视频捕获对象
+        cap = create_rk3588_capture(
+            source=source, backend=backend, codec=codec, rtsp_transport="tcp"
+        )
+
         return cap
 
-    def _create_capture(self, source, backend):
-        """创建视频捕获对象，支持 GStreamer/RKMPP/FFmpeg"""
+    def add_stream(
+        self,
+        stream_id,
+        source,
+        stream_name: Optional[str] = None,
+        backend: Optional[str] = None,
+        codec: Optional[str] = None,
+    ) -> bool:
+        """
+        添加视频流
 
-        # 针对 Rockchip 平台的 FFmpeg 硬件解码支持
-        if backend == "ffmpeg":
-            if isinstance(source, str):
-                print("正在尝试 FFmpeg 硬件解码 (RKMPP)...")
-                # 优先尝试 HEVC (H.265)，因为这是常见的监控格式且之前有相关错误
-                # 注意: OPENCV_FFMPEG_CAPTURE_OPTIONS 环境变量用于传递 FFmpeg 选项
-                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                    "rtsp_transport;tcp|video_codec;hevc_rkmpp"
-                )
-                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
-                if cap.isOpened():
-                    # 注意：isOpened 不一定代表解码器初始化成功，往往需要读一帧才知道
-                    # 但在这里我们只能做到这一步
-                    print("FFmpeg: 已尝试配置 hevc_rkmpp")
-                    return self.set_hardware_acceleration(cap, backend)
+        Args:
+            stream_id: 视频流唯一标识
+            source: 视频源
+            stream_name: 视频流名称
+            backend: 解码后端
+            codec: 编码格式
 
-                # 如果失败，尝试 H.264
-                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                    "rtsp_transport;tcp|video_codec;h264_rkmpp"
-                )
-                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
-                if cap.isOpened():
-                    print("FFmpeg: 已尝试配置 h264_rkmpp")
-                    return self.set_hardware_acceleration(cap, backend)
-            else:
-                # 非文件/RTSP源 (如USB摄像头)，直接使用 FFmpeg 后端但不强制编解码器
-                cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
-                if cap.isOpened():
-                    return self.set_hardware_acceleration(cap, backend)
-
-            # 如果失败，尝试 H.264
-            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                "rtsp_transport;tcp|video_codec;h264_rkmpp"
-            )
-            cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
-            if cap.isOpened():
-                print("FFmpeg: 已尝试配置 h264_rkmpp")
-                return self.set_hardware_acceleration(cap, backend)
-
-        # 针对 Rockchip 平台的 GStreamer 硬件解码支持
-        if (
-            backend == "rkmpp"
-            and isinstance(source, str)
-            and source.startswith("rtsp://")
-        ):
-            # 尝试构建 H.265 硬件解码管道 (优先尝试 H.265，因为日志显示 hevc 错误)
-            pipeline = (
-                f"rtspsrc location={source} latency=200 ! "
-                "rtph265depay ! h265parse ! mppvideodec ! "
-                "videoconvert ! appsink"
-            )
-            print(f"尝试使用 GStreamer (RKMPP H.265) 管道: {pipeline}")
-            cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
-            if cap.isOpened():
-                return cap
-
-            # 如果 H.265 失败，尝试 H.264
-            pipeline_h264 = (
-                f"rtspsrc location={source} latency=200 ! "
-                "rtph264depay ! h264parse ! mppvideodec ! "
-                "videoconvert ! appsink"
-            )
-            print(f"尝试使用 GStreamer (RKMPP H.264) 管道: {pipeline_h264}")
-            cap = cv2.VideoCapture(pipeline_h264, cv2.CAP_GSTREAMER)
-            if cap.isOpened():
-                return cap
-
-            print("GStreamer 管道打开失败，回退到默认后端")
-
-        cap = cv2.VideoCapture(source)
-        return self.set_hardware_acceleration(cap, backend)
-
-    def add_stream(self, stream_id, source, stream_name=None, backend=None):
+        Returns:
+            bool: 是否添加成功
+        """
         if stream_name is None:
             stream_name = f"stream_{stream_id}"
 
-        cap = self._create_capture(source, backend)
+        cap = self._create_capture(source, backend, codec)
         if not cap.isOpened():
-            print(f"无法打开视频流: {source}")
+            print(f"✗ 无法打开视频流: {source}")
             return False
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 25
+
+        # 获取视频流信息
+        stream_info = cap.get_info()
+        print(f"✓ 视频流已添加: {stream_name}")
+        print(f"  分辨率: {stream_info.get('width', 0)}x{stream_info.get('height', 0)}")
+        print(f"  帧率: {fps:.1f} FPS")
+        print(f"  解码后端: {stream_info.get('backend', 'unknown')}")
+        print(
+            f"  硬件加速: {'是' if stream_info.get('using_hardware', False) else '否'}"
+        )
 
         self.streams[stream_id] = {
             "cap": cap,
             "name": stream_name,
             "source": source,
             "backend": backend,
+            "codec": codec,
             "frame_count": 0,
             "face_count": 0,
             "filtered_face_count": 0,
             "last_detect_time": 0,
+            "info": stream_info,
         }
         return True
 
@@ -374,27 +413,44 @@ class MultiStreamFaceDetectorRKNN:
         return filepath
 
     def process_stream(self, stream_id):
-        """处理单个视频流"""
+        """
+        处理单个视频流
+
+        该方法在独立线程中运行，持续读取视频帧并进行人脸检测。
+        支持断线自动重连。
+        """
         stream_info = self.streams[stream_id]
-        cap = stream_info["cap"]
+        cap: RK3588VideoCapture = stream_info["cap"]
+        reconnect_attempts = 0
+        max_reconnect_attempts = 5
 
         while self.is_running:
             ret, frame = cap.read()
             if not ret:
-                print(f"视频流 {stream_info['name']} 读取失败，尝试重新连接...")
-                time.sleep(2)
-                cap.release()
-                cap = self._create_capture(
-                    stream_info["source"], stream_info["backend"]
+                reconnect_attempts += 1
+                if reconnect_attempts > max_reconnect_attempts:
+                    print(f"✗ 视频流 {stream_info['name']} 重连失败次数过多，停止处理")
+                    break
+
+                print(
+                    f"! 视频流 {stream_info['name']} 读取失败，尝试重新连接 ({reconnect_attempts}/{max_reconnect_attempts})..."
                 )
-                if cap.isOpened():
+                time.sleep(2)
+
+                # 使用 RK3588VideoCapture 的 reconnect 方法
+                if cap.reconnect():
                     stream_info["cap"] = cap
-                    print(f"视频流 {stream_info['name']} 重新连接成功")
+                    stream_info["info"] = cap.get_info()
+                    print(f"✓ 视频流 {stream_info['name']} 重新连接成功")
+                    reconnect_attempts = 0
                 continue
 
+            # 重置重连计数
+            reconnect_attempts = 0
             stream_info["frame_count"] += 1
             current_time = time.time()
 
+            # 每帧都进行检测 (NPU 足够快)
             if current_time - stream_info.get("last_detect_time", 0) >= 0.0:
                 stream_info["last_detect_time"] = current_time
                 faces, total_detected, filtered_count = self.detect_faces(frame)
@@ -427,6 +483,7 @@ class MultiStreamFaceDetectorRKNN:
                         }
                     )
 
+            # 短暂休眠避免 CPU 占用过高
             time.sleep(0.001)
 
         cap.release()

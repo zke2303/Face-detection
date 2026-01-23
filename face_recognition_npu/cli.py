@@ -72,137 +72,182 @@ class MegviiDeviceManager:
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="YOLO + Megvii Face Recognition System",
+        description="YOLO + Megvii Face Recognition System (RK3588 NPU Accelerated)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+示例:
+  # PyTorch 模式 (开发环境)
+  python -m face_recognition_npu.cli --source 0 --megvii-ip 192.168.1.100
+
+  # RK3588 NPU 模式 (自动使用 RKMPP 硬件解码)
+  python -m face_recognition_npu.cli --npu --source rtsp://192.168.1.64/stream1
+
+  # 指定编码格式
+  python -m face_recognition_npu.cli --npu --source rtsp://... --decoder-codec hevc
+        """,
     )
 
     # 检测模式
-    parser.add_argument("--npu", action="store_true", help="Use RKNN NPU acceleration")
-    parser.add_argument(
+    mode_group = parser.add_argument_group("运行模式")
+    mode_group.add_argument(
+        "--npu",
+        action="store_true",
+        help="使用 RK3588 NPU 加速 (自动启用 RKMPP 硬件解码)",
+    )
+    mode_group.add_argument(
         "--target",
         type=str,
         default="rk3588",
-        help="NPU target platform (default: rk3588)",
+        choices=["rk3588", "rk3568", "rk3566"],
+        help="NPU 目标平台 (默认: rk3588)",
     )
 
     # YOLO 配置
-    parser.add_argument(
+    yolo_group = parser.add_argument_group("YOLO 检测配置")
+    yolo_group.add_argument(
         "--model",
         type=str,
         default="yolov8n-face.rknn",
-        help="Path to model file (.pt for PyTorch, .rknn for NPU)",
+        help="模型文件路径 (.pt 用于 PyTorch, .rknn 用于 NPU)",
     )
-    parser.add_argument(
+    yolo_group.add_argument(
         "--device",
         type=str,
         default=None,
-        help="Computing device (e.g., 'cpu', 'cuda') for PyTorch mode",
+        help="PyTorch 计算设备 (cpu, cuda)",
     )
-    parser.add_argument(
+    yolo_group.add_argument(
         "--yolo-conf-thresh",
         type=float,
         default=0.5,
-        help="YOLO detection confidence threshold",
+        help="YOLO 检测置信度阈值 (默认: 0.5)",
     )
-    parser.add_argument(
+    yolo_group.add_argument(
         "--conf-thresh",
         type=float,
         default=None,
-        help="(Deprecated) Alias for --yolo-conf-thresh",
+        help="(已弃用) 请使用 --yolo-conf-thresh",
     )
-    parser.add_argument(
+    yolo_group.add_argument(
         "--frontal-only",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Only detect frontal faces",
+        help="只检测正脸 (默认: 启用)",
     )
-    parser.add_argument(
+    yolo_group.add_argument(
         "--frontal-threshold",
         type=float,
         default=0.5,
-        help="Threshold for frontal face detection",
+        help="正脸判断阈值 (默认: 0.5)",
     )
-    parser.add_argument(
+    yolo_group.add_argument(
         "--input-size",
         type=int,
         default=640,
-        help="Model input size (0 for original image size)",
+        help="模型输入尺寸 (0 表示使用原图尺寸, 默认: 640)",
     )
 
     # 视频流配置
-    parser.add_argument(
+    stream_group = parser.add_argument_group("视频流配置")
+    stream_group.add_argument(
         "--source",
         type=str,
         default="0",
-        help="Video source (camera index, file path, or RTSP URL)",
+        help="视频源 (摄像头索引、文件路径或 RTSP URL)",
     )
-    parser.add_argument(
-        "--stream-name", type=str, default="MainStream", help="Name of the video stream"
+    stream_group.add_argument(
+        "--stream-name", type=str, default="MainStream", help="视频流名称"
     )
-    parser.add_argument(
-        "--stream-backend",
+
+    # RK3588 硬件解码配置
+    decoder_group = parser.add_argument_group("RK3588 硬件解码配置")
+    decoder_group.add_argument(
+        "--decoder-backend",
         type=str,
-        default=None,
-        help="Video stream backend (e.g., vaapi, cuda, dxva2)",
+        default="rkmpp",
+        choices=["rkmpp", "ffmpeg", "gstreamer", "default"],
+        help="解码后端 (默认: rkmpp, NPU 模式自动选择)",
+    )
+    decoder_group.add_argument(
+        "--decoder-codec",
+        type=str,
+        default="auto",
+        choices=["auto", "h264", "hevc", "h265"],
+        help="视频编码格式 (默认: auto 自动检测)",
+    )
+    decoder_group.add_argument(
+        "--no-hw-decoder",
+        action="store_true",
+        help="禁用硬件解码 (使用软件解码)",
+    )
+    decoder_group.add_argument(
+        "--rtsp-transport",
+        type=str,
+        default="tcp",
+        choices=["tcp", "udp"],
+        help="RTSP 传输协议 (默认: tcp, 推荐用于稳定性)",
     )
 
     # 旷视设备配置
-    parser.add_argument(
+    megvii_group = parser.add_argument_group("旷视设备配置")
+    megvii_group.add_argument(
         "--megvii-ip",
         type=str,
         default="192.168.1.100",
-        help="Megvii device IP address",
+        help="旷视设备 IP 地址",
     )
-    parser.add_argument(
-        "--megvii-user", type=str, default="admin", help="Megvii device username"
+    megvii_group.add_argument(
+        "--megvii-user", type=str, default="admin", help="旷视设备用户名"
     )
-    parser.add_argument(
-        "--megvii-pass", type=str, default="admin", help="Megvii device password"
+    megvii_group.add_argument(
+        "--megvii-pass", type=str, default="admin", help="旷视设备密码"
     )
-    parser.add_argument(
-        "--megvii-port", type=str, default="80", help="Megvii device port"
+    megvii_group.add_argument(
+        "--megvii-port", type=str, default="80", help="旷视设备端口"
     )
-    parser.add_argument(
+    megvii_group.add_argument(
         "--megvii-conf-thresh",
         type=float,
         default=0.7,
-        help="Megvii recognition confidence threshold",
+        help="旷视识别置信度阈值 (默认: 0.7)",
     )
 
     # 输出配置
-    parser.add_argument(
+    output_group = parser.add_argument_group("输出配置")
+    output_group.add_argument(
         "--output-dir",
         type=str,
         default="faces_output",
-        help="Output directory for detected faces",
+        help="人脸图片输出目录",
     )
-    parser.add_argument(
+    output_group.add_argument(
         "--csv-output",
         type=str,
         default="recognition_results.csv",
-        help="CSV file for recognition results",
+        help="识别结果 CSV 文件",
     )
-    parser.add_argument(
+    output_group.add_argument(
         "--max-workers",
         type=int,
         default=4,
-        help="Max workers for processing",
+        help="最大工作线程数",
     )
 
     # 告警配置
-    parser.add_argument("--alarm-url", type=str, help="Alarm server URL")
-    parser.add_argument(
-        "--device-sn", type=str, default="UNKNOWN_SN", help="Device SN for alarm"
+    alarm_group = parser.add_argument_group("告警推送配置")
+    alarm_group.add_argument("--alarm-url", type=str, help="告警服务器 URL")
+    alarm_group.add_argument(
+        "--device-sn", type=str, default="UNKNOWN_SN", help="设备序列号"
     )
-    parser.add_argument("--device-id", type=int, default=1, help="Device ID for alarm")
-    parser.add_argument(
+    alarm_group.add_argument("--device-id", type=int, default=1, help="设备 ID")
+    alarm_group.add_argument(
         "--device-name",
         type=str,
         default="FaceRecognition_Device",
-        help="Device name for alarm",
+        help="设备名称",
     )
-    parser.add_argument(
-        "--alarm-verbose", action="store_true", help="Enable verbose alarm logging"
+    alarm_group.add_argument(
+        "--alarm-verbose", action="store_true", help="详细告警日志"
     )
 
     return parser.parse_args()
@@ -211,14 +256,24 @@ def parse_args():
 def main():
     args = parse_args()
 
-    # 强制使用 TCP 传输以减少丢包导致的解码错误 (H.265敏感)
-    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+    # 设置 RTSP 传输协议
+    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+        f"rtsp_transport;{args.rtsp_transport}"
+    )
 
-    print("===== Face Recognition System =====")
-    print(f"Mode: {'NPU (RKNN)' if args.npu else 'PyTorch'}")
-    print(f"Model: {args.model}")
-    print(f"Source: {args.source}")
-    print(f"Megvii IP: {args.megvii_ip}")
+    print("\n" + "=" * 60)
+    print("  Face Recognition System (RK3588 NPU Accelerated)")
+    print("=" * 60)
+    print(f"运行模式: {'NPU (RKNN + RKMPP)' if args.npu else 'PyTorch'}")
+    print(f"模型文件: {args.model}")
+    print(f"视频源: {args.source}")
+    if args.npu:
+        print(f"目标平台: {args.target}")
+        print(f"解码后端: {args.decoder_backend}")
+        print(f"编码格式: {args.decoder_codec}")
+        print(f"硬件解码: {'禁用' if args.no_hw_decoder else '启用'}")
+    print(f"旷视设备: {args.megvii_ip}")
+    print("=" * 60)
 
     # 处理 source
     source = args.source
@@ -250,17 +305,20 @@ def main():
         frontal_threshold=args.frontal_threshold,
     )
 
+    # 确定解码后端
+    decoder_backend = args.decoder_backend
+    if args.npu and decoder_backend == "rkmpp":
+        # NPU 模式下使用 RKMPP
+        decoder_backend = "rkmpp"
+    elif args.no_hw_decoder:
+        decoder_backend = "default"
+
     stream_config = StreamConfig(
         stream_id=1,
-        source=source,
+        source=str(source) if isinstance(source, int) else source,
         name=args.stream_name,
-        backend=args.stream_backend,
+        backend=decoder_backend,
     )
-
-    # 默认后端处理: 如果用户未指定且在NPU模式下，默认使用 FFmpeg RKMPP
-    if args.npu and stream_config.backend is None:
-        stream_config.backend = "ffmpeg"
-        print("NPU 模式下自动启用 FFmpeg 硬件解码后端 (RKMPP)")
 
     alarm_config = None
     if args.alarm_url:
@@ -287,8 +345,7 @@ def main():
     if args.npu:
         from .detectors.rknn_detector import MultiStreamFaceDetectorRKNN
 
-        print("\n正在初始化 RKNN 检测器...")
-        # 这里需要一个集成类，暂时只初始化检测器
+        print("\n正在初始化 RKNN NPU 检测器...")
         detector = MultiStreamFaceDetectorRKNN(
             output_dir=config.output_dir,
             model_path=config.yolo.model_path,
@@ -297,11 +354,13 @@ def main():
             frontal_threshold=config.yolo.frontal_threshold,
             target_platform=args.target,
             input_size=args.input_size,
+            use_hw_decoder=not args.no_hw_decoder,
+            decoder_codec=args.decoder_codec,
         )
     else:
         from .detectors.yolo_detector import MultiStreamFaceDetectorYOLO
 
-        print("\n正在初始化 YOLO 检测器...")
+        print("\n正在初始化 YOLO PyTorch 检测器...")
         detector = MultiStreamFaceDetectorYOLO(
             output_dir=config.output_dir,
             model_path=config.yolo.model_path,
@@ -316,9 +375,9 @@ def main():
     device_manager = MegviiDeviceManager(config.megvii_devices)
 
     if device_manager.device_count == 0:
-        print("没有可用的旷视设备，将继续运行但不进行识别")
+        print("! 没有可用的旷视设备，将继续运行但不进行识别")
     else:
-        print(f"旷视识别置信度阈值: {args.megvii_conf_thresh * 100:.0f}%")
+        print(f"✓ 旷视识别置信度阈值: {args.megvii_conf_thresh * 100:.0f}%")
 
     # 初始化告警推送
     alarm_pusher = None
@@ -330,15 +389,26 @@ def main():
             device_name=alarm_config.device_name,
             verbose=args.alarm_verbose,
         )
-        print(f"告警推送已启用: {alarm_config.server_url}")
+        print(f"✓ 告警推送已启用: {alarm_config.server_url}")
 
     # 添加视频流
-    detector.add_stream(
-        stream_id=stream_config.stream_id,
-        source=stream_config.source,
-        stream_name=stream_config.name,
-        backend=stream_config.backend,
-    )
+    print("\n正在添加视频流...")
+    if args.npu:
+        # NPU 模式使用新的参数
+        detector.add_stream(
+            stream_id=stream_config.stream_id,
+            source=source,
+            stream_name=stream_config.name,
+            backend=decoder_backend,
+            codec=args.decoder_codec,
+        )
+    else:
+        detector.add_stream(
+            stream_id=stream_config.stream_id,
+            source=source,
+            stream_name=stream_config.name,
+            backend=stream_config.backend,
+        )
 
     print("\n开始检测（按 Ctrl+C 停止）...\n")
 
