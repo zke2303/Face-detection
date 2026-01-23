@@ -3,6 +3,10 @@
 
 使用生产者-消费者模式，主线程负责视频解码和YOLO检测，
 识别线程负责调用旷世Face++ API进行人脸识别。
+
+支持模型格式:
+- .pt: ultralytics YOLO (PyTorch)
+- .rknn: RKNN NPU 加速 (Rockchip)
 """
 
 import cv2
@@ -12,8 +16,7 @@ import queue
 import numpy as np
 from datetime import datetime
 from dataclasses import dataclass
-from typing import Callable, Optional, Union, List
-from ultralytics import YOLO
+from typing import Callable, Optional, Union, List, Any
 
 
 @dataclass
@@ -93,13 +96,16 @@ class AsyncFaceRecognitionPipeline:
             "recognition_errors": 0,
         }
         
-        # YOLO 模型（延迟加载）
-        self._model: Optional[YOLO] = None
+        # 检测模型（延迟加载）
+        self._model: Optional[Any] = None
+        self._rknn_detector: Optional[Any] = None
+        self._is_rknn = model_path.endswith(".rknn")
         self._cap: Optional[cv2.VideoCapture] = None
         
         print(f"[Pipeline] 初始化完成")
         print(f"  - 视频源: {video_source}")
         print(f"  - 模型: {model_path}")
+        print(f"  - 模型类型: {'RKNN NPU' if self._is_rknn else 'ultralytics YOLO'}")
         print(f"  - 队列大小: {queue_size}")
         print(f"  - 识别线程数: {num_recognition_workers}")
     
@@ -109,11 +115,24 @@ class AsyncFaceRecognitionPipeline:
         return {"status": "mock", "message": "请提供真实的识别函数"}
     
     def _load_model(self) -> None:
-        """加载 YOLO 模型"""
-        if self._model is None:
-            print(f"[Pipeline] 正在加载 YOLO 模型: {self.model_path}")
-            self._model = YOLO(self.model_path)
-            print(f"[Pipeline] YOLO 模型加载完成")
+        """加载检测模型 (YOLO 或 RKNN)"""
+        if self._is_rknn:
+            # RKNN NPU 模式
+            if self._rknn_detector is None:
+                print(f"[Pipeline] 正在加载 RKNN 模型: {self.model_path}")
+                from .detectors.rknn_detector import RKNNFaceDetector
+                self._rknn_detector = RKNNFaceDetector(
+                    model_path=self.model_path,
+                    conf_threshold=self.yolo_conf_threshold,
+                )
+                print(f"[Pipeline] RKNN 模型加载完成")
+        else:
+            # ultralytics YOLO 模式
+            if self._model is None:
+                print(f"[Pipeline] 正在加载 YOLO 模型: {self.model_path}")
+                from ultralytics import YOLO
+                self._model = YOLO(self.model_path)
+                print(f"[Pipeline] YOLO 模型加载完成")
     
     def _open_video_source(self) -> bool:
         """打开视频源"""
@@ -160,33 +179,32 @@ class AsyncFaceRecognitionPipeline:
             frame_id += 1
             self._update_stats("frames_processed")
             
-            # YOLO 检测
+            # 检测人脸
             try:
-                results = self._model(frame, conf=self.yolo_conf_threshold, verbose=False)
-            except Exception as e:
-                print(f"[Producer] YOLO 检测错误: {e}")
-                continue
-            
-            # 处理检测结果
-            if results and len(results) > 0:
-                result = results[0]
-                
-                if result.boxes is not None and len(result.boxes) > 0:
-                    for box in result.boxes:
-                        # 提取边界框坐标
-                        x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
-                        conf = float(box.conf[0])
+                if self._is_rknn:
+                    # RKNN 检测
+                    faces_data = self._rknn_detector.detect(frame)
+                    for item in faces_data:
+                        bbox = item["bbox"]  # [x, y, w, h]
+                        conf = item["score"]
+                        x, y, w, h = bbox
+                        x1, y1, x2, y2 = x, y, x + w, y + h
                         
-                        # 裁剪人脸区域
-                        face_img = frame[y1:y2, x1:x2].copy()
+                        # 扩展人脸区域
+                        expand = 40
+                        x1_exp = max(0, x1 - expand)
+                        y1_exp = max(0, y1 - expand)
+                        x2_exp = min(frame.shape[1], x2 + expand)
+                        y2_exp = min(frame.shape[0], y2 + expand)
+                        
+                        face_img = frame[y1_exp:y2_exp, x1_exp:x2_exp].copy()
                         
                         if face_img.size == 0:
                             continue
                         
                         self._update_stats("faces_detected")
                         
-                        # 构建数据项
-                        item = FaceDetectionItem(
+                        detection_item = FaceDetectionItem(
                             frame_id=frame_id,
                             face_img=face_img,
                             bbox=(x1, y1, x2, y2),
@@ -195,20 +213,54 @@ class AsyncFaceRecognitionPipeline:
                             original_frame=frame.copy() if self.save_background else None,
                         )
                         
-                        # 放入队列（非阻塞，队列满时丢弃旧数据）
-                        try:
-                            self._face_queue.put(item, block=True, timeout=0.1)
-                        except queue.Full:
-                            # 队列满，丢弃该检测结果（避免阻塞主线程）
-                            self._update_stats("queue_full_count")
-                            # 可选：移除队列头部的旧数据，放入新数据
-                            try:
-                                self._face_queue.get_nowait()
-                                self._face_queue.put_nowait(item)
-                            except queue.Empty:
-                                pass
+                        self._enqueue_face(detection_item)
+                else:
+                    # ultralytics YOLO 检测
+                    results = self._model(frame, conf=self.yolo_conf_threshold, verbose=False)
+                    
+                    if results and len(results) > 0:
+                        result = results[0]
+                        
+                        if result.boxes is not None and len(result.boxes) > 0:
+                            for box in result.boxes:
+                                x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                                conf = float(box.conf[0])
+                                
+                                face_img = frame[y1:y2, x1:x2].copy()
+                                
+                                if face_img.size == 0:
+                                    continue
+                                
+                                self._update_stats("faces_detected")
+                                
+                                detection_item = FaceDetectionItem(
+                                    frame_id=frame_id,
+                                    face_img=face_img,
+                                    bbox=(x1, y1, x2, y2),
+                                    timestamp=datetime.now(),
+                                    confidence=conf,
+                                    original_frame=frame.copy() if self.save_background else None,
+                                )
+                                
+                                self._enqueue_face(detection_item)
+                                
+            except Exception as e:
+                print(f"[Producer] 检测错误: {e}")
+                continue
         
         print("[Producer] 生产者循环已退出")
+    
+    def _enqueue_face(self, item: FaceDetectionItem) -> None:
+        """将人脸检测结果放入队列"""
+        try:
+            self._face_queue.put(item, block=True, timeout=0.1)
+        except queue.Full:
+            self._update_stats("queue_full_count")
+            try:
+                self._face_queue.get_nowait()
+                self._face_queue.put_nowait(item)
+            except queue.Empty:
+                pass
     
     def _consumer_loop(self, worker_id: int) -> None:
         """
