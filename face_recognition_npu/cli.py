@@ -211,6 +211,9 @@ def parse_args():
 def main():
     args = parse_args()
 
+    # 强制使用 TCP 传输以减少丢包导致的解码错误 (H.265敏感)
+    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+
     print("===== Face Recognition System =====")
     print(f"Mode: {'NPU (RKNN)' if args.npu else 'PyTorch'}")
     print(f"Model: {args.model}")
