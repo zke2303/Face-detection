@@ -72,6 +72,8 @@ class RKNNFaceDetector:
             print("初始化 RKNN 环境失败！")
             exit(ret)
 
+        print(f"✅ RKNN NPU 硬件环境加载成功 (API: {RKNN_TYPE})")
+
         self.input_width = input_size if input_size > 0 else 640
         self.input_height = input_size if input_size > 0 else 640
         if self.use_original_size:
@@ -211,7 +213,9 @@ class MultiStreamFaceDetectorRKNN:
                 cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_D3D11)
             else:
                 cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE)
-            print(f"已设置硬件加速后端: {backend}")
+
+            backend_name = backend if backend else "Default (ANY)"
+            print(f"视频解码方式: {backend_name}")
         except Exception as e:
             print(f"硬件加速设置失败: {e}")
         return cap
