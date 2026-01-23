@@ -288,14 +288,29 @@ class AsyncFaceRecognitionPipeline:
                 
                 self._update_stats("faces_recognized")
                 
-                # 输出结果到控制台
-                print(
-                    f"[Consumer-{worker_id}] "
-                    f"帧#{item.frame_id} | "
-                    f"置信度: {item.confidence:.2f} | "
-                    f"识别耗时: {elapsed_ms}ms | "
-                    f"结果: {result}"
-                )
+                # 格式化输出识别结果
+                status = result.get("status", "unknown")
+                if status == "match":
+                    print(
+                        f"  ✓ [识别成功] "
+                        f"face_id: {result.get('person_id', 'N/A')}, "
+                        f"姓名: {result.get('person_name', 'N/A')}, "
+                        f"置信度: {result.get('confidence', 0):.1f}%, "
+                        f"分组: {result.get('group_name', 'N/A')}, "
+                        f"用时: {result.get('time_ms', elapsed_ms)}ms"
+                    )
+                elif status == "low_confidence":
+                    print(
+                        f"  - [未识别] "
+                        f"最佳匹配: {result.get('person_name', 'N/A')} ({result.get('confidence', 0):.1f}%), "
+                        f"用时: {result.get('time_ms', elapsed_ms)}ms"
+                    )
+                elif status == "no_match":
+                    print(f"  - [未识别] 无匹配人脸, 用时: {elapsed_ms}ms")
+                elif status == "no_device":
+                    print(f"  ! [警告] 无可用的旷视设备")
+                else:
+                    print(f"  ? [未知状态] {result}")
                 
             except Exception as e:
                 self._update_stats("recognition_errors")
