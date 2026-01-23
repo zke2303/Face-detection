@@ -193,13 +193,6 @@ def parse_args():
         help="RTSP 传输协议 (tcp, udp)",
     )
     decoder_group.add_argument(
-        "--decoder-codec",
-        type=str,
-        default="auto",
-        choices=["auto", "h264", "hevc", "h265"],
-        help="视频编码格式 (auto, h264, hevc)",
-    )
-    decoder_group.add_argument(
         "--force-h264",
         action="store_true",
         help="强制使用 H.264 解码 (解决 H.265 兼容性问题)",
@@ -215,25 +208,6 @@ def parse_args():
         default="tcp",
         choices=["tcp", "udp"],
         help="RTSP 传输协议 (tcp, udp)",
-    )
-    decoder_group.add_argument(
-        "--decoder-codec",
-        type=str,
-        default="auto",
-        choices=["auto", "h264", "hevc", "h265"],
-        help="视频编码格式 (默认: auto 自动检测)",
-    )
-    decoder_group.add_argument(
-        "--no-hw-decoder",
-        action="store_true",
-        help="禁用硬件解码 (使用软件解码)",
-    )
-    decoder_group.add_argument(
-        "--rtsp-transport",
-        type=str,
-        default="tcp",
-        choices=["tcp", "udp"],
-        help="RTSP 传输协议 (默认: tcp, 推荐用于稳定性)",
     )
 
     # 旷视设备配置
