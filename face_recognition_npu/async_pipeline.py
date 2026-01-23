@@ -60,6 +60,8 @@ class AsyncFaceRecognitionPipeline:
         recognize_func: Optional[Callable[[np.ndarray], dict]] = None,
         num_recognition_workers: int = 1,
         save_background: bool = False,
+        use_hw_decoder: bool = True,
+        decoder_codec: str = "auto",
     ):
         """
         初始化异步人脸识别管道
@@ -72,6 +74,8 @@ class AsyncFaceRecognitionPipeline:
             recognize_func: 人脸识别回调函数，接收np.ndarray返回dict
             num_recognition_workers: 识别线程数量
             save_background: 是否保存原始帧
+            use_hw_decoder: 是否使用硬件解码 (RKMPP)
+            decoder_codec: 解码器编码格式 (auto, h264, hevc)
         """
         self.video_source = video_source
         self.model_path = model_path
@@ -80,6 +84,8 @@ class AsyncFaceRecognitionPipeline:
         self.recognize_func = recognize_func or self._default_recognize
         self.num_recognition_workers = num_recognition_workers
         self.save_background = save_background
+        self.use_hw_decoder = use_hw_decoder
+        self.decoder_codec = decoder_codec
         
         # 线程控制
         self._stop_event = threading.Event()
@@ -135,8 +141,32 @@ class AsyncFaceRecognitionPipeline:
                 print(f"[Pipeline] YOLO 模型加载完成")
     
     def _open_video_source(self) -> bool:
-        """打开视频源"""
+        """打开视频源（支持 RK3588 硬件解码）"""
         print(f"[Pipeline] 正在打开视频源: {self.video_source}")
+        
+        # RKNN 模式且启用硬件解码时，使用 RK3588VideoCapture
+        if self._is_rknn and self.use_hw_decoder:
+            try:
+                from .utils.rk3588_decoder import create_rk3588_capture
+                self._cap = create_rk3588_capture(
+                    source=self.video_source,
+                    backend="rkmpp",
+                    codec=self.decoder_codec,
+                    rtsp_transport="tcp",
+                )
+                if self._cap.isOpened():
+                    info = self._cap.get_info()
+                    print(f"[Pipeline] 视频源已打开 (硬件解码)")
+                    print(f"  - 分辨率: {info.get('width', 0)}x{info.get('height', 0)}")
+                    print(f"  - 解码后端: {info.get('backend', 'unknown')}")
+                    print(f"  - 硬件加速: {'是' if info.get('using_hardware', False) else '否'}")
+                    return True
+            except ImportError as e:
+                print(f"[Pipeline] 警告: 无法加载 RK3588 解码器，回退到软件解码: {e}")
+            except Exception as e:
+                print(f"[Pipeline] 警告: RK3588 硬件解码失败，回退到软件解码: {e}")
+        
+        # 回退到标准 OpenCV 解码
         self._cap = cv2.VideoCapture(self.video_source)
         
         if not self._cap.isOpened():
