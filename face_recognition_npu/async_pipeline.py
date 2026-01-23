@@ -201,10 +201,13 @@ class AsyncFaceRecognitionPipeline:
         """
         frame_id = 0
         
+        print("[Producer] 生产者循环开始")
         while not self._stop_event.is_set():
+            print("[Producer] 正在读取视频帧...")
             ret, frame = self._cap.read()
             
             if not ret:
+                print("[Producer] 视频读取失败")
                 # 视频结束或读取失败
                 if isinstance(self.video_source, str) and not self.video_source.startswith("rtsp"):
                     print("[Producer] 视频文件已结束")
@@ -214,6 +217,7 @@ class AsyncFaceRecognitionPipeline:
                     time.sleep(0.1)
                     continue
             
+            print(f"[Producer] 读取成功, 帧ID: {frame_id}")
             frame_id += 1
             self._update_stats("frames_processed")
             
@@ -221,7 +225,11 @@ class AsyncFaceRecognitionPipeline:
             try:
                 if self._is_rknn:
                     # RKNN 检测
+                    print("[Producer] 开始 RKNN 推理...")
+                    start_t = time.time()
                     faces_data = self._rknn_detector.detect(frame)
+                    print(f"[Producer] RKNN 推理完成, 耗时: {(time.time() - start_t)*1000:.1f}ms, 检测到: {len(faces_data)}")
+                    
                     for item in faces_data:
                         bbox = item["bbox"]  # [x, y, w, h]
                         conf = item["score"]
