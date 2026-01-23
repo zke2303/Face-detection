@@ -192,23 +192,7 @@ def parse_args():
         choices=["tcp", "udp"],
         help="RTSP 传输协议 (tcp, udp)",
     )
-    decoder_group.add_argument(
-        "--force-h264",
-        action="store_true",
-        help="强制使用 H.264 解码 (解决 H.265 兼容性问题)",
-    )
-    decoder_group.add_argument(
-        "--no-hw-decoder",
-        action="store_true",
-        help="禁用硬件解码 (使用软件解码)",
-    )
-    decoder_group.add_argument(
-        "--rtsp-transport",
-        type=str,
-        default="tcp",
-        choices=["tcp", "udp"],
-        help="RTSP 传输协议 (tcp, udp)",
-    )
+
 
     # 旷视设备配置
     megvii_group = parser.add_argument_group("旷视设备配置")
